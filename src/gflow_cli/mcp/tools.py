@@ -41,7 +41,7 @@ from gflow_cli._cli_helpers import _FLOW_ID_RE, default_project, upscale_visibil
 from gflow_cli.api import flow_wire, routes
 from gflow_cli.api._flow_workspace import require_labs_instructions
 from gflow_cli.api.client import FlowApiClient
-from gflow_cli.api.image import AgentInstruction
+from gflow_cli.api.image import AgentInstruction, default_image_model_spec
 from gflow_cli.api.image_upscale import TargetResolution
 from gflow_cli.api.video import VIDEO_DURATION_CHOICES, is_media_uuid, is_video_file
 from gflow_cli.auth import verification
@@ -1018,8 +1018,8 @@ def _build_video_media_inputs(
         "Produces 1-4 images from a text prompt. "
         "out_file, if given, must resolve inside the configured output directory. "
         "Models: nano2 (Nano Banana 2.1, fast; 'nano2.1' also accepted), "
-        "nano2-lite (Nano Banana 2 Lite), "
-        "nano-pro (Nano Banana Pro), image4 (Imagen 4, no longer in Flow's menu). "
+        "nano2-lite (Nano Banana 2 Lite), nano-pro (Nano Banana Pro), "
+        "nano3 (Nano Banana 3), image4 (Imagen 4, no longer in Flow's menu). "
         "Aspects: 1:1, 9:16, 16:9, 4:3, 3:4. "
         "The prompt supports @AssetName mentions to tag saved project characters/assets by name "
         "(resolves to referenceEntities/referenceImages). Reference a SAVED named asset via "
@@ -1030,11 +1030,11 @@ def _build_video_media_inputs(
         "A UUID media reference the local catalog records in that same project is used in place "
         "(#995; an uncaptioned one only with nano2, alone); others go by id over direct HTTP: up "
         "to 4 with nano2 (if several: captioned, in-project ones with no local file kept, 9:16, "
-        "count 1), or one with nano2-lite/nano-pro at 9:16, count 1 (#933, #1906; an unknown id is "
-        "exit 32). Any other UUID, an entity id with no name (not in reference_entity_names nor an "
-        "@Name in the prompt), and image4 are not ported to it yet and fail before submit; "
-        "retrying will not clear it. On an agent-only composer (#799) only text-to-image runs, so "
-        "reference_images and character references fail there too. "
+        "count 1), or one with nano2-lite/nano-pro/nano3 at 9:16, count 1 (#933, #1906; an "
+        "unknown id is exit 32). Any other UUID, an entity id with no name (not in "
+        "reference_entity_names nor an @Name in the prompt), and image4 are not ported to it yet "
+        "and fail before submit; retrying will not clear it. On an agent-only composer (#799) only "
+        "text-to-image runs, so reference_images and character references fail there too. "
         "Measured shapes are sent over direct HTTP with a headless browser that only mints "
         "the reCAPTCHA token; other shapes open a visible browser (browser_visibility "
         "overrides). The result names route, visibility and retried. "
@@ -1047,7 +1047,7 @@ def _build_video_media_inputs(
 @_guarded
 async def gflow_generate_image(
     prompt: str,
-    model: str = "nano2",
+    model: str = default_image_model_spec().canonical_alias,
     aspect: str = "1:1",
     count: int = 1,
     reference_images: list[str] | None = None,
@@ -1076,7 +1076,7 @@ async def gflow_generate_image(
             ``@Name`` for a saved named asset; use ``reference_images`` for an arbitrary
             one-off image. See ``docs/REFERENCE_STRATEGIES.md``.
         model: Model to use — 'nano2' (Nano Banana 2.1; 'nano2.1' also accepted), 'nano2-lite',
-            'nano-pro', or 'image4'.
+            'nano-pro', 'nano3' (Nano Banana 3), or 'image4'.
         aspect: Aspect ratio — '1:1', '9:16', '16:9', '4:3', '3:4'.
         count: Number of images to generate (1-4).
         reference_images: Optional list of reference images for image-to-image generation.

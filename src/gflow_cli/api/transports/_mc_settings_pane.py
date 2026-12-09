@@ -17,7 +17,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from gflow_cli.api.credit_cap import enforce_credit_cap, parse_credit_quote
-from gflow_cli.api.image import ASPECT_TO_CLI, ThinkingLevel
+from gflow_cli.api.image import ASPECT_TO_CLI, IMAGE_MODEL_REGISTRY, ThinkingLevel
 from gflow_cli.api.image import Aspect as ImageAspect
 from gflow_cli.api.image import Model as ImageModel
 from gflow_cli.api.transports._mc_common import (
@@ -694,13 +694,18 @@ class SettingsPaneMixin(EditorGateMixin):
     async def _select_image_model(self, page: Page, pane: Any, model: ImageModel) -> None:
         matcher = IMAGE_MODEL_MENU_MATCHERS.get(model)
         if matcher is None:
+            offered_aliases = ", ".join(
+                spec.canonical_alias
+                for spec in IMAGE_MODEL_REGISTRY
+                if spec.model in IMAGE_MODEL_MENU_MATCHERS
+            )
             raise ConfigurationError(
                 detail=(
                     f"gflow has no flow.google.com selector for image model "
                     f"'{model.value}' — a gap in gflow's table, not a reading of Flow's menu"
                 ),
                 remediation_hint=(
-                    "Use nano2 or nano-pro. GFLOW_CLI_FLOW_HOST=labs.google only "
+                    f"Use one of: {offered_aliases}. GFLOW_CLI_FLOW_HOST=labs.google only "
                     "helps if Flow still serves you labs."
                 ),
             )

@@ -9,7 +9,8 @@
   "image": [
     "🍌 Nano Banana Pro",
     "🍌 Nano Banana 2.1",
-    "🍌 Nano Banana 2 Lite"
+    "🍌 Nano Banana 2 Lite",
+    "🍌 Nano Banana 3"
   ],
   "_image_recaptured": "Image list re-read 2026-10-08 on denon82 and ffroliva (en) with scripts/dev/spike_nano_banana_21_wire.py, menu read WHILE OPEN: 'Nano Banana 2' was REPLACED by 'Nano Banana 2.1' (wire BELUGA), not added beside it (#958). The image and top-level provenance remain historical; see _video_recaptured for the newer video inventory.",
   "video": [

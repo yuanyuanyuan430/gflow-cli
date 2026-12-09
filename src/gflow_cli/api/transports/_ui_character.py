@@ -13,6 +13,7 @@ import structlog
 
 from gflow_cli.api.character import CharacterImageRequest
 from gflow_cli.api.dto import GeneratedImage
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY
 from gflow_cli.api.transports._common import (
     generation_error,
 )
@@ -157,8 +158,14 @@ class CharacterGenerationMixin(BatchCaptureMixin):
     #: not localized, which is why matching entries by display text is permitted
     #: here where the locale-invariance rule otherwise forbids it.
     _CHARACTER_MODEL_MATCHERS: ClassVar[dict[str, ModelMenuMatcher]] = {
-        "nano2": ModelMenuMatcher("Nano Banana 2", excludes="Lite"),
-        "nanopro": ModelMenuMatcher("Nano Banana Pro", excludes=None),
+        spec.character_alias: ModelMenuMatcher(
+            spec.character_label,
+            excludes=spec.character_menu_excludes[0]
+            if len(spec.character_menu_excludes) == 1
+            else (spec.character_menu_excludes or None),
+        )
+        for spec in IMAGE_MODEL_REGISTRY
+        if spec.character_alias is not None and spec.character_label is not None
     }
 
     async def _find_character_model_chip(self, page: Any) -> tuple[Any | None, str]:

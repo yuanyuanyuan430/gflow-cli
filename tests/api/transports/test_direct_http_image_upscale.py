@@ -266,10 +266,10 @@ async def test_a_lost_reply_is_not_resent(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_a_proxy_keeps_the_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """S7: a configured proxy keeps the download menu (the direct wire refuses proxies)."""
+    """S7: an unsupported proxy keeps the download menu."""
     flow = Flow({"SPrCad": [_image_reply()]})
     client, menu = _client(tmp_path, flow)
-    monkeypatch.setattr(flow_wire, "proxy_configured", lambda: True)
+    monkeypatch.setattr(flow_wire, "proxy_supported", lambda _s=None: False)
 
     target = await _upscale(client, menu, tmp_path)
 

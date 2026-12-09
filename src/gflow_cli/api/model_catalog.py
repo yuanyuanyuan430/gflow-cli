@@ -35,6 +35,7 @@ from typing import TYPE_CHECKING, cast
 
 import structlog
 
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY
 from gflow_cli.api.image import Model as ImageModel
 from gflow_cli.api.video import VideoModel
 
@@ -69,25 +70,22 @@ FAMILY_KEY: Mapping[VideoModel, str] = MappingProxyType(
     }
 )
 
-#: gflow's image model -> (the family key Flow's catalog lists it under, the usage key gflow
-#: sends on the wire). "Nano Banana 2.1" replaced "Nano Banana 2" and sends BELUGA (#958).
 IMAGE_FAMILY: Mapping[ImageModel, tuple[str, str]] = MappingProxyType(
     {
-        ImageModel.NARWHAL: ("beluga_display", "BELUGA"),
-        ImageModel.GEM_PIX_2: ("nano_banana_pro", "GEM_PIX_2"),
-        ImageModel.HARBOR_SEAL: ("harbor_seal", "HARBOR_SEAL"),
+        spec.model: (spec.catalog_family_key, spec.wire_model_name)
+        for spec in IMAGE_MODEL_REGISTRY
+        if spec.catalog_family_key is not None and spec.wire_model_name is not None
     }
 )
 
-#: gflow image models Flow's catalog does not list, and why gflow keeps them.
 UNLISTED_MODELS: Mapping[ImageModel, str] = MappingProxyType(
     {
-        ImageModel.IMAGEN_3_5: "Imagen 4: gone from Flow's menu since 2026-08-26; the name stays"
-        " so existing commands and configs still parse",
+        spec.model: spec.unlisted_reason
+        for spec in IMAGE_MODEL_REGISTRY
+        if spec.unlisted_reason is not None
     }
 )
 
-#: Catalog families gflow deliberately does not map, each with the reason.
 IGNORED_FAMILIES: Mapping[str, str] = MappingProxyType(
     {
         "veo_3_1_upsampler_1080p": "video upscale: chosen in Flow's download menu, not by key",
@@ -95,6 +93,7 @@ IGNORED_FAMILIES: Mapping[str, str] = MappingProxyType(
         "omni_upsampler_360p": "video upscale: chosen in Flow's download menu, not by key",
         "upsample_2k": "image upscale: chosen in Flow's download menu, not by key",
         "upsample_4k": "image upscale: chosen in Flow's download menu, not by key",
+        "upsampler_e": "image upscale: Flow's upsampler family; chosen by scale, not model key",
         "gemini_tts": "Flow's speech model: gflow voice tts calls a TTS service directly",
     }
 )

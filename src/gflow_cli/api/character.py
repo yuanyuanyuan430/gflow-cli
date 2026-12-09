@@ -16,6 +16,7 @@ from typing import Any
 
 import structlog
 
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY
 from gflow_cli.errors import ConfigurationError
 
 __all__ = [
@@ -50,8 +51,9 @@ class CharacterNotFoundError(ConfigurationError):
 # the option by display text across locales is acceptable.
 # ---------------------------------------------------------------------------
 CHARACTER_MODELS: dict[str, str] = {
-    "nano2": "Nano Banana 2",
-    "nanopro": "Nano Banana Pro",
+    spec.character_alias: spec.character_label
+    for spec in IMAGE_MODEL_REGISTRY
+    if spec.character_alias is not None and spec.character_label is not None
 }
 
 # ---------------------------------------------------------------------------

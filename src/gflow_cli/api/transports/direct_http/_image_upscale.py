@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING
 
 import structlog
 
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY, Model
 from gflow_cli.api.image_upscale import TargetResolution
 from gflow_cli.api.refusal import upscale_failure_outcome
 from gflow_cli.api.submit_policy import DirectAttemptEnded, Indeterminate
@@ -77,6 +78,20 @@ _TRANSIENT = frozenset({13, 14})
 #: The shortest long edge accepted per scale: the measured 2K output of a 768x1376 image is
 #: 1536x2752; 4K is unmeasured, so anything not clearly above 2K is refused.
 _MIN_LONG_EDGE = {"2K": 2000, "4K": 3000}
+
+UPSCALABLE_IMAGE_MODELS: frozenset[Model] = frozenset(
+    spec.model for spec in IMAGE_MODEL_REGISTRY if spec.upscalable
+)
+UPSCALABLE_IMAGE_WIRE_MODELS: frozenset[str] = frozenset(
+    token for spec in IMAGE_MODEL_REGISTRY if spec.upscalable for token in spec.upscale_wire_tokens
+)
+
+
+def is_upscalable_image_model(model: Model | str) -> bool:
+    """Return True when *model* (enum or Flow wire key) is in Flow's upscale allowlist."""
+    if isinstance(model, Model):
+        return model in UPSCALABLE_IMAGE_MODELS
+    return model in UPSCALABLE_IMAGE_WIRE_MODELS
 
 
 async def run_direct_image_upscale(

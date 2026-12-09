@@ -13,7 +13,10 @@ from typing import TYPE_CHECKING, NamedTuple, cast
 
 from gflow_cli.api.image import (
     ASPECT_TO_CLI,
+    IMAGE_MODEL_REGISTRY,
     GenerateImageRequest,
+    default_image_model_spec,
+    image_model_spec,
 )
 from gflow_cli.api.image import (
     Aspect as ImageAspect,
@@ -76,11 +79,10 @@ class VideoWireTarget(NamedTuple):
     aspect_slot: int
 
 
-#: Image models with measured wire bodies on flow.google.com.
 IMAGE_WIRE_MODELS: dict[ImageModel, str] = {
-    ImageModel.NARWHAL: "BELUGA",
-    ImageModel.HARBOR_SEAL: "HARBOR_SEAL",
-    ImageModel.GEM_PIX_2: "GEM_PIX_2",
+    spec.model: spec.wire_model_name
+    for spec in IMAGE_MODEL_REGISTRY
+    if spec.direct_shape.enabled and spec.wire_model_name is not None
 }
 
 #: Exact (model, mode, duration, resolution, aspect) tuples measured on flow.google.com.
@@ -112,28 +114,15 @@ DIRECT_UPSCALE_SCALES = frozenset({"4k", "1080p", "720p", "270p"})
 #: Image upscale scales sent over direct HTTP (``SPrCad``) on flow.google.com. 2K was
 #: measured (spike 2026-12-08); 4K (Ultra only) goes direct by decision, unmeasured.
 DIRECT_IMAGE_UPSCALE_SCALES = frozenset({"2k", "4k"})
-#: Most image references one direct ``ogiZ0b`` carries: 2, 3 and 4 were measured with nano2,
-#: portrait and count 1 only, from this project, another one, and both (#1906).
-DIRECT_MAX_IMAGE_REFS = 4
-#: The ``p0UkFb`` item's aspect slot per catalogued aspect, both spellings; square is unmeasured.
-#: The CLI name a user types for each image model, for messages.
-_MODEL_NAMES = {
-    ImageModel.HARBOR_SEAL: "nano2-lite",
-    ImageModel.GEM_PIX_2: "nano-pro",
-    ImageModel.IMAGEN_3_5: "image4",
-}
+DIRECT_MAX_IMAGE_REFS = max(
+    (spec.direct_shape.max_refs for spec in IMAGE_MODEL_REGISTRY if spec.direct_shape.enabled),
+    default=1,
+)
 UPSCALE_ASPECT_SLOTS = {"16:9": 2, "landscape": 2, "9:16": 1, "portrait": 1}
 
 
 def direct_can_serve(request: GenerateImageRequest) -> bool:
-    """True only for an image request whose every wire slot is measured.
-
-    T2I with BELUGA (Nano Banana 2.1), any aspect, count 1-4, with one reference (an
-    in-project image, captioned or not, or any image outside the project, #933/#1906) or
-    one named character (count 1-4), or 2 to ``DIRECT_MAX_IMAGE_REFS`` distinct references
-    (portrait, count 1). HARBOR_SEAL and GEM_PIX_2: portrait, count 1, with at most one
-    reference, from another project (#1906).
-    """
+    """True only for an image request whose every wire slot is measured."""
     return (
         request.model in IMAGE_WIRE_MODELS
         and _model_shape_measured(request)
@@ -148,30 +137,33 @@ def direct_can_serve(request: GenerateImageRequest) -> bool:
 
 
 def _model_shape_measured(request: GenerateImageRequest) -> bool:
-    if request.model is ImageModel.NARWHAL:
-        return True
-    return (
-        request.aspect is ImageAspect.PORTRAIT
-        and request.count == 1
-        # one image from another project, measured (#1906); an in-project one was not
-        and all(not ref.in_project for ref in request.refs)
-        and len(request.refs) <= 1
-        and not request.reference_entities
-        and not request.reference_entity_names
-    )
+    shape = image_model_spec(request.model).direct_shape
+    if not shape.enabled:
+        return False
+    if not shape.all_aspects and request.aspect is not ImageAspect.PORTRAIT:
+        return False
+    if not shape.multi_count and request.count != 1:
+        return False
+    if not shape.in_project_ref and any(ref.in_project for ref in request.refs):
+        return False
+    if len(request.refs) > shape.max_refs:
+        return False
+    if not shape.character_ref and (request.reference_entities or request.reference_entity_names):
+        return False
+    return True
 
 
 def multi_ref_limit(request: GenerateImageRequest) -> str | None:
-    """The measured limit several image references break, or ``None`` (#1906): 2 to
-    ``DIRECT_MAX_IMAGE_REFS`` distinct, captioned references with nano2, 9:16 and count 1."""
+    """The measured limit several image references break, or ``None`` (#1906)."""
     refs = request.refs
     if len(refs) < 2:  # noqa: PLR2004 - one reference has its own rules
         return None
-    if request.model is not ImageModel.NARWHAL:
-        name = _MODEL_NAMES.get(request.model, request.model.value)
-        return f"several image references with {name} (nano2 only)"
-    if len(refs) > DIRECT_MAX_IMAGE_REFS:
-        return f"more than {DIRECT_MAX_IMAGE_REFS} image references"
+    spec = image_model_spec(request.model)
+    if spec.direct_shape.max_refs <= 1:
+        default_alias = default_image_model_spec().canonical_alias
+        return f"several image references with {spec.canonical_alias} ({default_alias} only)"
+    if len(refs) > spec.direct_shape.max_refs:
+        return f"more than {spec.direct_shape.max_refs} image references"
     if request.count != 1:
         return "several image references with a count above 1"
     if request.aspect is not ImageAspect.PORTRAIT:
@@ -179,7 +171,6 @@ def multi_ref_limit(request: GenerateImageRequest) -> str | None:
     if len({ref.name.lower() for ref in refs}) != len(refs):
         return "the same image reference twice"
     if not all(ref.display_name for ref in request.refs):
-        # The stand-in caption was measured with a single reference only.
         return "several image references with an uncaptioned one"
     return None
 

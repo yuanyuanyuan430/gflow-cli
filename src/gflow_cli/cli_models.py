@@ -23,7 +23,6 @@ from gflow_cli.api import image as image_api
 from gflow_cli.api import model_catalog
 from gflow_cli.api import video as video_api
 from gflow_cli.docs_catalog import closest_matches
-from gflow_cli.image_batch import ALLOWED_MODELS as _IMAGE_CLI_MODELS
 from gflow_cli.services.model_catalog import resolve_catalog
 
 console = Console()
@@ -60,14 +59,13 @@ def build_catalog(
     resolved = resolution or model_catalog.CatalogResolution.static()
     image_models = [
         {
-            "name": m.value,
-            "label": image_api.MODEL_LABELS[m],
-            # Only aliases the `--model` Choice accepts, mapped back to this model.
-            "aliases": [a for a in _IMAGE_CLI_MODELS if image_api.Model.from_cli(a) is m],
-            "ref_cap": image_api.reference_cap_for(m),
-            "default": m is image_api.Model.NARWHAL,
+            "name": spec.model.value,
+            "label": spec.display_label,
+            "aliases": [a for a in spec.cli_aliases if a.lower() != spec.model.value.lower()],
+            "ref_cap": spec.ref_cap,
+            "default": spec.is_default,
         }
-        for m in image_api.Model
+        for spec in image_api.IMAGE_MODEL_REGISTRY
     ]
     image_aspects = [
         {"ratio": ratio, "wire": wire} for ratio, wire in image_api.aspect_choices().items()

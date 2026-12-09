@@ -741,6 +741,21 @@
    ]
   ],
   [
+   "🍌 Nano Banana 3",
+   [
+    [
+     "BELUGA_THINKING_MED"
+    ]
+   ],
+   true,
+   "paper_volcano",
+   [
+    [
+     "Paper Volcano"
+    ]
+   ]
+  ],
+  [
    "2K",
    [
     [
@@ -759,6 +774,16 @@
    ],
    true,
    "upsample_4k"
+  ],
+  [
+   "Upsampler E",
+   [
+    [
+     "UPSAMPLER_E"
+    ]
+   ],
+   true,
+   "upsampler_e"
   ],
   [
    "Gemini TTS",

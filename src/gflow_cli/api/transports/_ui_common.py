@@ -20,7 +20,7 @@ import structlog
 
 from gflow_cli.api._retry import parse_retry_after
 from gflow_cli.api.dto import GeneratedImage
-from gflow_cli.api.image import Aspect, Model
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY, Aspect, ImageModelSpec, Model
 from gflow_cli.api.transports._common import extract_project_id
 from gflow_cli.api.transports.ui_automation_video import MODE_SWITCH_TRIGGER_SELECTORS
 from gflow_cli.errors import (
@@ -70,25 +70,16 @@ _PROJECT_URL_FRAGMENT = "/project/"
 IMAGE_MODEL_PICKER_TRIGGER = (
     "button[aria-haspopup='menu']:has(.google-symbols:text-is('arrow_drop_down'))"
 )
-# Verified live 2026-08-26 (menu read WHILE OPEN, profile denon82):
-#   ['Nano Banana Pro', 'Nano Banana 2', 'Nano Banana 2 Lite']
-# `has-text` is a SUBSTRING match, so 'Nano Banana 2' also matches
-# 'Nano Banana 2 Lite' — text-is pins the exact label instead. The previous
-# comment claimed the three names were mutually unambiguous; that was true when
-# written and silently expired when Flow added the Lite tier.
-# `Imagen 4` is NO LONGER OFFERED. Its selector is kept so the governance test
-# reports an honest MISS (tests/flow_selectors/test_model_governance.py) rather
-# than the model quietly disappearing from the registry.
+
+
+def _image_option_selector(spec: ImageModelSpec) -> str:
+    label = spec.menu_contains or spec.ui_option_label
+    excludes = "".join(f":not(:has-text('{ex}'))" for ex in spec.menu_excludes)
+    return f"[role='menuitem']:has-text('{label}'){excludes}"
+
+
 IMAGE_MODEL_OPTION_SELECTORS: dict[Model, tuple[str, ...]] = {
-    # `text-is` was tried first and REMOVED 2026-08-26: it never matched live.
-    # The recorded inventory stores whitespace-NORMALISED labels, but `text-is`
-    # matches raw innerText, which carries a newline between the emoji and the
-    # label. Keeping a selector that only matches in the fixture would make the
-    # governance test bless something that cannot work against Flow.
-    Model.NARWHAL: ("[role='menuitem']:has-text('Nano Banana 2'):not(:has-text('Lite'))",),
-    Model.GEM_PIX_2: ("[role='menuitem']:has-text('Nano Banana Pro')",),
-    Model.HARBOR_SEAL: ("[role='menuitem']:has-text('Nano Banana 2 Lite')",),
-    Model.IMAGEN_3_5: ("[role='menuitem']:has-text('Imagen 4')",),
+    spec.model: (_image_option_selector(spec),) for spec in IMAGE_MODEL_REGISTRY
 }
 
 # Image-mode tab inside the mode-switch dropdown.  Selectors are tried in

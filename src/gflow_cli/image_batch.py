@@ -32,6 +32,8 @@ from gflow_cli.api.image import (
     GenerateImageRequest,
     ImageRef,
     Model,
+    cli_image_model_aliases,
+    default_image_model_spec,
     describe_result_warning,
     saved_images_warnings,
 )
@@ -91,16 +93,7 @@ def _prompt_hash(text: str) -> str:
 
 
 ALLOWED_ASPECT_RATIOS: tuple[str, ...] = ("9:16", "16:9", "1:1", "4:3", "3:4")
-ALLOWED_MODELS: tuple[str, ...] = (
-    "nano2",
-    "nano21",
-    "nano2.1",
-    "nano-2.1",
-    "nano-pro",
-    "nano2-lite",
-    "image4",
-    "imagen4",
-)
+ALLOWED_MODELS: tuple[str, ...] = cli_image_model_aliases()
 MIN_PROMPTS = 1
 MAX_PROMPTS = 50
 # Maximum prompts allowed in a manifest batch. Intentionally small to keep
@@ -142,7 +135,7 @@ def resolve_jitter_range(spec: str | None) -> tuple[float, float]:
         raise ConfigurationError(str(exc)) from None
 
 
-DEFAULT_MODEL = "nano2"
+DEFAULT_MODEL = default_image_model_spec().canonical_alias
 DEFAULT_COUNT = 1
 MAX_PROMPT_FILE_BYTES = 512 * 1024
 

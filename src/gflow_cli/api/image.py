@@ -36,13 +36,22 @@ if TYPE_CHECKING:
 
 __all__ = [
     "Aspect",
+    "DirectShapeSupport",
     "GenerateImageRequest",
+    "IMAGE_MODEL_REGISTRY",
+    "IMAGE_MODEL_SPECS",
+    "ImageModelSpec",
     "ImageRef",
     "AgentInstruction",
     "Model",
     "ProjectBrief",
     "ThinkingLevel",
     "build_agent_brief_cards",
+    "canonical_image_model_ids",
+    "cli_image_model_aliases",
+    "default_image_model",
+    "default_image_model_spec",
+    "image_model_spec",
     "IMAGES_MISSING_HINT",
     "images_missing_warning",
     "PARTIAL_RESULT_EXIT_CODE",
@@ -52,6 +61,7 @@ __all__ = [
     "TINY_IMAGE_BYTES",
     "describe_result_warning",
     "saved_images_warnings",
+    "validate_image_model_registry",
     "_build_batch_generate_images_body",
 ]
 
@@ -285,16 +295,17 @@ class Model(StrEnum):
     GEM_PIX_2 = "GEM_PIX_2"
     IMAGEN_3_5 = "IMAGEN_3_5"
     HARBOR_SEAL = "HARBOR_SEAL"
+    PAPER_VOLCANO = "PAPER_VOLCANO"
 
     @classmethod
     def from_cli(cls, cli: str | None) -> Model:
         """Map a friendly CLI alias to the wire enum.
 
-        Defaults to NARWHAL when ``cli`` is ``None``. Aliases are matched
-        case-insensitively after stripping whitespace.
+        Defaults to the registry default when ``cli`` is ``None``. Aliases are
+        matched case-insensitively after stripping whitespace.
         """
         if cli is None:
-            return cls.NARWHAL
+            return default_image_model()
         key = cli.strip().lower()
         if key not in _MODEL_FROM_CLI:
             msg = (
@@ -364,70 +375,270 @@ _ASPECT_FROM_CLI: Mapping[str, Aspect] = MappingProxyType(
 )
 ASPECT_TO_CLI: Mapping[Aspect, str] = MappingProxyType({v: k for k, v in _ASPECT_FROM_CLI.items()})
 
+
+@dataclass(frozen=True)
+class DirectShapeSupport:
+    """Measured direct-HTTP (``ogiZ0b``) request shape for one image model."""
+
+    enabled: bool = False
+    all_aspects: bool = False
+    multi_count: bool = False
+    in_project_ref: bool = False
+    max_refs: int = 1
+    character_ref: bool = False
+
+
+@dataclass(frozen=True)
+class ImageModelSpec:
+    """Single source of truth for one Google Flow image model."""
+
+    model: Model
+    canonical_alias: str
+    cli_aliases: tuple[str, ...]
+    extra_aliases: tuple[str, ...]
+    display_label: str
+    catalog_family_key: str | None
+    wire_model_name: str | None
+    accepted_wire_tokens: tuple[str, ...]
+    menu_contains: str | None
+    menu_excludes: tuple[str, ...] = ()
+    ui_option_label: str = ""
+    ref_cap: int = 10
+    direct_shape: DirectShapeSupport = DirectShapeSupport()
+    unlisted_reason: str | None = None
+    character_alias: str | None = None
+    character_label: str | None = None
+    character_menu_excludes: tuple[str, ...] = ()
+    upscalable: bool = False
+    upscale_wire_tokens: tuple[str, ...] = ()
+    is_default: bool = False
+    supports_thinking_level: bool = False
+
+
+IMAGE_MODEL_REGISTRY: tuple[ImageModelSpec, ...] = (
+    ImageModelSpec(
+        model=Model.NARWHAL,
+        canonical_alias="nano2",
+        cli_aliases=("nano2", "nano21", "nano2.1", "nano-2.1"),
+        extra_aliases=("narwhal", "nano-banana-2", "nano_banana_2", "nanobanana2"),
+        display_label="Nano Banana 2.1 (labs last showed Nano Banana 2)",
+        catalog_family_key="beluga_display",
+        wire_model_name="BELUGA",
+        accepted_wire_tokens=("NARWHAL", "BELUGA"),
+        menu_contains="Nano Banana 2",
+        menu_excludes=("Lite",),
+        ref_cap=10,
+        direct_shape=DirectShapeSupport(
+            enabled=True,
+            all_aspects=True,
+            multi_count=True,
+            in_project_ref=True,
+            max_refs=4,
+            character_ref=True,
+        ),
+        character_alias="nano2",
+        character_label="Nano Banana 2",
+        character_menu_excludes=("Lite",),
+        upscalable=True,
+        upscale_wire_tokens=("NARWHAL", "BELUGA", "BELUGA_VERTEX"),
+        is_default=True,
+        supports_thinking_level=True,
+    ),
+    ImageModelSpec(
+        model=Model.GEM_PIX_2,
+        canonical_alias="nano-pro",
+        cli_aliases=("nano-pro",),
+        extra_aliases=("gem_pix_2", "gem-pix-2", "nano_pro", "nanopro"),
+        display_label="Nano Banana Pro",
+        catalog_family_key="nano_banana_pro",
+        wire_model_name="GEM_PIX_2",
+        accepted_wire_tokens=("GEM_PIX_2",),
+        menu_contains="Nano Banana Pro",
+        ref_cap=10,
+        direct_shape=DirectShapeSupport(enabled=True),
+        character_alias="nanopro",
+        character_label="Nano Banana Pro",
+        upscalable=True,
+        upscale_wire_tokens=("GEM_PIX_2", "GEM_PIX_2_VERTEX", "GEM_PIX_PRO_VERTEX"),
+    ),
+    ImageModelSpec(
+        model=Model.HARBOR_SEAL,
+        canonical_alias="nano2-lite",
+        cli_aliases=("nano2-lite",),
+        extra_aliases=(
+            "harbor_seal",
+            "harbor-seal",
+            "nano2_lite",
+            "nano-banana-2-lite",
+            "nano_banana_2_lite",
+            "nanobanana2lite",
+            "nano-lite",
+            "nano_lite",
+        ),
+        display_label="Nano Banana 2 Lite",
+        catalog_family_key="harbor_seal",
+        wire_model_name="HARBOR_SEAL",
+        accepted_wire_tokens=("HARBOR_SEAL",),
+        menu_contains="Nano Banana 2 Lite",
+        ref_cap=3,
+        direct_shape=DirectShapeSupport(enabled=True),
+        upscalable=True,
+        upscale_wire_tokens=("HARBOR_SEAL", "GEM_PIX_2_LITE_VERTEX"),
+    ),
+    ImageModelSpec(
+        model=Model.PAPER_VOLCANO,
+        canonical_alias="nano3",
+        cli_aliases=(
+            "nano3",
+            "nano-3",
+            "nano-banana-3",
+            "nano_banana_3",
+            "nanobanana3",
+            "paper-volcano",
+            "paper_volcano",
+        ),
+        extra_aliases=(),
+        display_label="Nano Banana 3",
+        catalog_family_key="paper_volcano",
+        wire_model_name="BELUGA_THINKING_MED",
+        accepted_wire_tokens=("BELUGA_THINKING_MED",),
+        menu_contains="Nano Banana 3",
+        ref_cap=3,
+        direct_shape=DirectShapeSupport(enabled=True),
+        upscalable=True,
+        upscale_wire_tokens=(
+            "BELUGA_THINKING_LOW",
+            "BELUGA_THINKING_MED",
+            "BELUGA_THINKING_HIGH",
+            "PAPER_VOLCANO_VERTEX",
+        ),
+        supports_thinking_level=True,
+    ),
+    ImageModelSpec(
+        model=Model.IMAGEN_3_5,
+        canonical_alias="image4",
+        cli_aliases=("image4", "imagen4"),
+        extra_aliases=("imagen_3_5", "imagen-3-5"),
+        display_label="Imagen 4 (not in Flow's menu)",
+        catalog_family_key=None,
+        wire_model_name=None,
+        accepted_wire_tokens=("IMAGEN_3_5",),
+        menu_contains=None,
+        ui_option_label="Imagen 4",
+        ref_cap=3,
+        direct_shape=DirectShapeSupport(enabled=False),
+        unlisted_reason=(
+            "Imagen 4: gone from Flow's menu since 2026-08-26; the name stays"
+            " so existing commands and configs still parse"
+        ),
+    ),
+)
+
+
+def _validate_spec_aliases(spec: ImageModelSpec, owners: dict[str, Model]) -> None:
+    if spec.canonical_alias not in spec.cli_aliases:
+        msg = f"{spec.model.value}: canonical_alias {spec.canonical_alias!r} not in cli_aliases"
+        raise ValueError(msg)
+    seen_local: set[str] = set()
+    for alias in (*spec.cli_aliases, *spec.extra_aliases):
+        if not alias or alias != alias.strip().lower():
+            msg = f"{spec.model.value}: alias {alias!r} must be non-empty stripped lowercase"
+            raise ValueError(msg)
+        if alias in seen_local:
+            msg = f"{spec.model.value}: duplicate alias {alias!r}"
+            raise ValueError(msg)
+        seen_local.add(alias)
+    for token in (*seen_local, spec.model.value.lower()):
+        prev = owners.setdefault(token, spec.model)
+        if prev is not spec.model:
+            msg = f"alias {token!r} collides between {prev.value} and {spec.model.value}"
+            raise ValueError(msg)
+
+
+def _validate_spec_wire(spec: ImageModelSpec) -> None:
+    if spec.direct_shape.enabled:
+        if not spec.wire_model_name or spec.wire_model_name not in spec.accepted_wire_tokens:
+            msg = (
+                f"{spec.model.value}: direct_shape requires wire_model_name in accepted_wire_tokens"
+            )
+            raise ValueError(msg)
+        if not spec.catalog_family_key:
+            msg = f"{spec.model.value}: direct_shape requires catalog_family_key"
+            raise ValueError(msg)
+        if spec.direct_shape.max_refs < 1:
+            msg = f"{spec.model.value}: direct_shape.max_refs must be >= 1"
+            raise ValueError(msg)
+    if spec.catalog_family_key is None and not spec.unlisted_reason:
+        msg = f"{spec.model.value}: unlisted model requires unlisted_reason"
+        raise ValueError(msg)
+
+
+def validate_image_model_registry(registry: Sequence[ImageModelSpec]) -> None:
+    """Enforce registry invariants: 1 default, full Model coverage, unique aliases, valid wire."""
+    defaults = [spec.model for spec in registry if spec.is_default]
+    if len(defaults) != 1:
+        msg = f"IMAGE_MODEL_REGISTRY must have exactly 1 default, got {len(defaults)}"
+        raise ValueError(msg)
+    models = [spec.model for spec in registry]
+    if len(models) != len(set(models)) or set(models) != set(Model):
+        msg = "IMAGE_MODEL_REGISTRY must cover every Model member exactly once"
+        raise ValueError(msg)
+    owners: dict[str, Model] = {}
+    for spec in registry:
+        _validate_spec_aliases(spec, owners)
+        _validate_spec_wire(spec)
+
+
+validate_image_model_registry(IMAGE_MODEL_REGISTRY)
+
+IMAGE_MODEL_SPECS: Mapping[Model, ImageModelSpec] = MappingProxyType(
+    {spec.model: spec for spec in IMAGE_MODEL_REGISTRY}
+)
+_DEFAULT_IMAGE_MODEL_SPEC: ImageModelSpec = next(
+    spec for spec in IMAGE_MODEL_REGISTRY if spec.is_default
+)
+
+
+def image_model_spec(model: Model) -> ImageModelSpec:
+    """Return the :class:`ImageModelSpec` for *model*."""
+    return IMAGE_MODEL_SPECS[model]
+
+
+def default_image_model_spec() -> ImageModelSpec:
+    """Return the default image model's :class:`ImageModelSpec`."""
+    return _DEFAULT_IMAGE_MODEL_SPEC
+
+
+def default_image_model() -> Model:
+    """Return the default :class:`Model`."""
+    return _DEFAULT_IMAGE_MODEL_SPEC.model
+
+
+def cli_image_model_aliases() -> tuple[str, ...]:
+    """Ordered CLI ``--model`` Choice aliases derived from :data:`IMAGE_MODEL_REGISTRY`."""
+    return tuple(alias for spec in IMAGE_MODEL_REGISTRY for alias in spec.cli_aliases)
+
+
+def canonical_image_model_ids() -> tuple[str, ...]:
+    """Ordered canonical model ids (OpenAI ``/v1/models``) derived from the registry."""
+    return tuple(spec.canonical_alias for spec in IMAGE_MODEL_REGISTRY)
+
+
 _MODEL_FROM_CLI: Mapping[str, Model] = MappingProxyType(
     {
-        # NARWHAL — Nano Banana 2.1 on flow.google.com (wire BELUGA); a labs request
-        # carries NARWHAL (last seen there as Nano Banana 2)
-        "narwhal": Model.NARWHAL,
-        "nano2": Model.NARWHAL,
-        "nano21": Model.NARWHAL,
-        "nano2.1": Model.NARWHAL,
-        "nano-2.1": Model.NARWHAL,
-        "nano-banana-2": Model.NARWHAL,
-        "nano_banana_2": Model.NARWHAL,
-        "nanobanana2": Model.NARWHAL,
-        # GEM_PIX_2 — Nano Banana Pro
-        "gem_pix_2": Model.GEM_PIX_2,
-        "gem-pix-2": Model.GEM_PIX_2,
-        "nano-pro": Model.GEM_PIX_2,
-        "nano_pro": Model.GEM_PIX_2,
-        "nanopro": Model.GEM_PIX_2,
-        # HARBOR_SEAL — Nano Banana 2 Lite
-        "harbor_seal": Model.HARBOR_SEAL,
-        "harbor-seal": Model.HARBOR_SEAL,
-        "nano2-lite": Model.HARBOR_SEAL,
-        "nano2_lite": Model.HARBOR_SEAL,
-        "nano-banana-2-lite": Model.HARBOR_SEAL,
-        "nano_banana_2_lite": Model.HARBOR_SEAL,
-        "nanobanana2lite": Model.HARBOR_SEAL,
-        "nano-lite": Model.HARBOR_SEAL,
-        "nano_lite": Model.HARBOR_SEAL,
-        # IMAGEN_3_5 — Imagen 4 (no longer in Flow's menu since 2026-08-26)
-        "imagen_3_5": Model.IMAGEN_3_5,
-        "imagen-3-5": Model.IMAGEN_3_5,
-        "image4": Model.IMAGEN_3_5,
-        "imagen4": Model.IMAGEN_3_5,
-    },
+        token: spec.model
+        for spec in IMAGE_MODEL_REGISTRY
+        for token in (spec.model.value.lower(), *spec.cli_aliases, *spec.extra_aliases)
+    }
 )
 
-# The name Flow's model menu shows for each tier (en, read 2026-10-08), for
-# display only: never match the menu with it (locale-invariance rule).
 MODEL_LABELS: Mapping[Model, str] = MappingProxyType(
-    {
-        Model.NARWHAL: "Nano Banana 2.1 (labs last showed Nano Banana 2)",
-        Model.GEM_PIX_2: "Nano Banana Pro",
-        Model.HARBOR_SEAL: "Nano Banana 2 Lite",
-        Model.IMAGEN_3_5: "Imagen 4 (not in Flow's menu)",
-    },
+    {spec.model: spec.display_label for spec in IMAGE_MODEL_REGISTRY}
 )
 
-# Per-model I2I reference-image cap (live-observed). Flow silently keeps only
-# the first N references when more are attached, so the request is rejected up
-# front rather than letting the caller believe every ref was used. NARWHAL
-# (Nano Banana 2) and GEM_PIX_2 (Nano Pro) accept 10; IMAGEN_3_5 (Imagen 4)
-# accepts 3. MAX_IMAGE_REFERENCES is the ceiling for any (incl. future) model.
 MAX_IMAGE_REFERENCES = 10
 _IMAGE_REFERENCE_CAP: Mapping[Model, int] = MappingProxyType(
-    {
-        Model.NARWHAL: 10,
-        Model.GEM_PIX_2: 10,
-        # ponytail: NOT observed. Lite's cap has never been measured (#787 checked t2i
-        # only), so it starts at the lowest cap any Flow image model is known to have.
-        # A too-low cap refuses up front; a too-high one silently drops billed refs.
-        # Raise it to what a live i2i with 4+ references actually keeps.
-        Model.HARBOR_SEAL: 3,
-        Model.IMAGEN_3_5: 3,
-    },
+    {spec.model: spec.ref_cap for spec in IMAGE_MODEL_REGISTRY}
 )
 
 
@@ -438,7 +649,8 @@ def reference_cap_for(model: Model) -> int:
     raising, so adding a `Model` member without a cap entry degrades to the
     ceiling instead of a `KeyError` at request-build time.
     """
-    return _IMAGE_REFERENCE_CAP.get(model, MAX_IMAGE_REFERENCES)
+    spec = IMAGE_MODEL_SPECS.get(model)
+    return spec.ref_cap if spec is not None else MAX_IMAGE_REFERENCES
 
 
 def model_aliases(model: Model) -> list[str]:

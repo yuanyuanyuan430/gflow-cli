@@ -20,6 +20,7 @@ from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 from gflow_cli.api.dto import GeneratedImage
 from gflow_cli.api.generation_route import multi_ref_limit
+from gflow_cli.api.image import IMAGE_MODEL_REGISTRY
 from gflow_cli.api.image import Aspect as ImageAspect
 from gflow_cli.api.image import Model as ImageModel
 from gflow_cli.api.refusal import unusual_activity_refusal
@@ -556,21 +557,20 @@ IMAGE_ASPECT_LIGATURE_MEASURED: frozenset[ImageAspect] = frozenset(IMAGE_ASPECT_
 #: The image pane's aspect dropdown, rendered on some accounts before the model picker (#1772).
 IMAGE_ASPECT_MENU_TRIGGER = ".aspect-ratio-menu-trigger"
 IMAGE_MODEL_MENU_MATCHERS: dict[ImageModel, ModelMenuMatcher] = {
-    # Exact enough to exclude the separate "Nano Banana 2 Lite" entry without
-    # depending on the decorative banana glyph that precedes both live labels.
-    ImageModel.NARWHAL: ModelMenuMatcher("Nano Banana 2", excludes=("Lite",)),
-    ImageModel.GEM_PIX_2: ModelMenuMatcher("Nano Banana Pro"),
-    ImageModel.HARBOR_SEAL: ModelMenuMatcher("Nano Banana 2 Lite"),
+    spec.model: ModelMenuMatcher(
+        spec.menu_contains,
+        excludes=(*spec.menu_excludes, LOWER_PRIORITY_TAG)
+        if spec.menu_excludes
+        else LOWER_PRIORITY_TAG,
+    )
+    for spec in IMAGE_MODEL_REGISTRY
+    if spec.menu_contains is not None
 }
 
-#: Wire tokens an ``ogiZ0b`` body may carry for a model, where not just its own name.
-#: "Nano Banana 2.1" REPLACED "Nano Banana 2" in the menu and sends ``BELUGA``; Flow's
-#: catalogue no longer lists ``NARWHAL`` at all (#958, measured on two accounts 2026-10-08,
-#: ``scripts/dev/spike_nano_banana_21_wire.py``). Accepting BELUGA is only safe while the
-#: two are never offered side by side: the "already selected" shortcut in
-#: ``_select_image_model`` would then let a ``nano2`` request run 2.1 unnoticed.
 IMAGE_MODEL_WIRE_TOKENS: dict[ImageModel, tuple[str, ...]] = {
-    ImageModel.NARWHAL: ("NARWHAL", "BELUGA"),
+    spec.model: spec.accepted_wire_tokens
+    for spec in IMAGE_MODEL_REGISTRY
+    if spec.accepted_wire_tokens
 }
 
 
@@ -1372,41 +1372,69 @@ def _r2v_body_problem(
     return None
 
 
-def _image_body_references(body: str) -> tuple[set[str], set[str]] | None:
-    """The media and character ids an ``ogiZ0b`` body carries, or ``None`` if unreadable.
+_IMAGE_MODEL_SLOT = 5
 
-    Measured 2026-10-13 (``scripts/dev/spike_image_submit_references.py``, submit aborted
-    in the browser): each request entry of the decoded ``f.req`` payload carries its MEDIA
-    references at index 2 (``[[<media id>, null, null, null, 1], …]``) and its CHARACTER
-    references at index 10 (``[[<entity id>], …]``). A media chip deleted from the prompt
-    with Backspace still rode slot 2 — the prompt and the request state are not the same
-    thing — so the guard reads the slots, not the prompt.
-    """
-    start = body.find("f.req=")
+
+def _ogiz0b_entries(body: str) -> list[list[object]] | None:
+    text = unquote_plus(body) if "f.req=%" in body else body
+    start = text.find("f.req=")
     if start < 0:
         return None
     try:
-        outer, _ = json.JSONDecoder().raw_decode(body, start + len("f.req="))
+        outer, _ = json.JSONDecoder().raw_decode(text, start + len("f.req="))
         frames = [
             frame
             for batch in _as_list_any(outer)
             for frame in _as_list_any(batch)
             if _as_list_any(frame)[:1] == [IMAGE_SUBMIT_RPC]
         ]
-        media: set[str] = set()
-        entities: set[str] = set()
+        if not frames:
+            return None
+        entries: list[list[object]] = []
         for frame in frames:
             inner = _as_list_any(json.loads(str(_as_list_any(frame)[1])))
-            for entry in _as_list_any(inner[1]):
-                fields = _as_list_any(entry)
-                for slot, into in ((2, media), (10, entities)):
-                    for ref in _as_list_any(fields[slot] if len(fields) > slot else None):
-                        ids = _as_list_any(ref)
-                        if ids and isinstance(ids[0], str):
-                            into.add(ids[0])
+            entries.extend(_as_list_any(entry) for entry in _as_list_any(inner[1]))
     except (ValueError, IndexError, TypeError):
         return None
-    return (media, entities) if frames else None
+    return entries
+
+
+def _image_body_references(body: str) -> tuple[set[str], set[str]] | None:
+    """The media and character ids an ``ogiZ0b`` body carries, or ``None`` if unreadable."""
+    entries = _ogiz0b_entries(body)
+    if entries is None:
+        return None
+    media: set[str] = set()
+    entities: set[str] = set()
+    for fields in entries:
+        for slot, into in ((2, media), (10, entities)):
+            for ref in _as_list_any(fields[slot] if len(fields) > slot else None):
+                ids = _as_list_any(ref)
+                if ids and isinstance(ids[0], str):
+                    into.add(ids[0])
+    return (media, entities)
+
+
+def _image_body_models(body: str) -> set[str] | None:
+    entries = _ogiz0b_entries(body)
+    if entries is None:
+        return None
+    models: set[str] = set()
+    for fields in entries:
+        if len(fields) > _IMAGE_MODEL_SLOT and isinstance(token := fields[_IMAGE_MODEL_SLOT], str):
+            models.add(token)
+    return models
+
+
+def _image_body_matches_model(body: str, model: ImageModel) -> bool:
+    expected = set(IMAGE_MODEL_WIRE_TOKENS.get(model, (model.value,)))
+    models = _image_body_models(body)
+    if models is not None:
+        return bool(models) and models <= expected
+    return any(
+        re.search(rf"(?<![A-Za-z0-9_-]){re.escape(token)}(?![A-Za-z0-9_-])", body) is not None
+        for token in expected
+    )
 
 
 def _image_body_problem(
@@ -1421,9 +1449,7 @@ def _image_body_problem(
             "migrated host: the image submit body could not be read, so the request "
             "could not be confirmed before Flow acted on it"
         )
-    if model is not None and not any(
-        token in body for token in IMAGE_MODEL_WIRE_TOKENS.get(model, (model.value,))
-    ):
+    if model is not None and not _image_body_matches_model(body, model):
         return (
             f"migrated host: the image submit body does not carry requested model "
             f"{model.value} — refusing to report a generation made with persisted settings"

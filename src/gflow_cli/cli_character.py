@@ -19,6 +19,7 @@ from gflow_cli._cli_helpers import (
     spends_credits,
 )
 from gflow_cli.api.character import (
+    CHARACTER_MODELS,
     VOICES,
     Character,
     CharacterCreateResult,
@@ -138,8 +139,8 @@ def _one_file(ctx: click.Context, param: click.Parameter, value: tuple[Path, ...
 @click.option("--personality", default=None, help="Personality notes for the character.")
 @click.option(
     "--model",
-    type=click.Choice(["nano2", "nanopro"], case_sensitive=False),
-    default="nano2",
+    type=click.Choice(list(CHARACTER_MODELS), case_sensitive=False),
+    default=next(iter(CHARACTER_MODELS)),
     show_default=True,
     help=(
         "Character model: nano2 (default) or nanopro (Nano Banana Pro). On "

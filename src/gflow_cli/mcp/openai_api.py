@@ -37,7 +37,13 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.types import Message
 
-from gflow_cli.api.image import MAX_IMAGE_REFERENCES, Model, reference_cap_for
+from gflow_cli.api.image import (
+    MAX_IMAGE_REFERENCES,
+    Model,
+    canonical_image_model_ids,
+    default_image_model_spec,
+    reference_cap_for,
+)
 from gflow_cli.mcp import openai_errors
 from gflow_cli.paths import extension_from_magic, image_dimensions
 
@@ -51,7 +57,7 @@ MAX_EDIT_BODY = 50 * 1024 * 1024
 #: ``image`` for one file; the OpenAI SDK names each file of a list ``image[]``.
 _IMAGE_FIELDS = ("image", "image[]")
 #: One documented ``model`` name per Flow image model, in the order the docs list them.
-MODEL_IDS = ("nano2", "nano-pro", "nano2-lite", "image4")
+MODEL_IDS = canonical_image_model_ids()
 
 #: Flow's image aspects (``api.image.Aspect``) as width / height.
 _ASPECTS: dict[str, float] = {
@@ -142,7 +148,7 @@ def _field(fields: dict[str, Any], name: str, default: object) -> object:
 
 
 def _parse_model(fields: dict[str, Any]) -> str:
-    model = _field(fields, "model", "nano2")
+    model = _field(fields, "model", default_image_model_spec().canonical_alias)
     try:
         if not isinstance(model, str):
             raise ValueError(f"model must be a string, got {type(model).__name__}")
