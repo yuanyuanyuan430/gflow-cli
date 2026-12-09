@@ -76,6 +76,7 @@ def jar(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
         calls.append(kwargs)
         return inventory
 
+    monkeypatch.setattr(cookies, "_SKIP_DIRECT_READ", False)
     monkeypatch.setattr(browser_cookie3, "chrome", chrome)
     return calls
 
@@ -178,6 +179,7 @@ def test_every_browser_cookie3_failure_is_unreadable(
     async def playwright(_p: Path) -> Any:
         raise AssertionError("the wire must never launch Chrome to read cookies")
 
+    monkeypatch.setattr(cookies, "_SKIP_DIRECT_READ", False)
     monkeypatch.setattr(browser_cookie3, "chrome", chrome)
     monkeypatch.setattr(cookies, "_get_chrome_cookies_playwright", playwright)
 

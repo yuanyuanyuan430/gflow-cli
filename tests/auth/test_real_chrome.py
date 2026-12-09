@@ -27,6 +27,7 @@ from gflow_cli.auth.internal_chromium import (
     GOOGLE_REJECTED_BROWSER_ROUTE,
     UNVERIFIED_HINT,
     login_launch_kwargs,
+    login_window_geometry_args,
 )
 from gflow_cli.auth.real_chrome import (
     GEMINI_URL,
@@ -147,7 +148,8 @@ def test_the_login_window_never_restores_a_saved_off_screen_position(args: list[
 
     A person has to sign in to this window, so login states its own on-screen position.
     """
-    assert "--window-position=0,0" in args
+    _, expected_position = login_window_geometry_args()
+    assert expected_position in args
 
 
 def test_build_chrome_args_headless_opens_flow_once() -> None:
@@ -334,8 +336,10 @@ class TestPlaywrightAutoClose:
         assert kwargs["ignore_default_args"] == ["--enable-automation"]
         assert "viewport" not in kwargs
         launch_args = kwargs["args"]
+        expected_size, expected_position = login_window_geometry_args()
         assert "--disable-blink-features=AutomationControlled" in launch_args
-        assert "--window-size=1920,1080" in launch_args
+        assert expected_size in launch_args
+        assert expected_position in launch_args
         assert "--password-store=basic" in launch_args
         # The durability check still runs, outside the lease, exactly as before.
         assert (profile_dir / ".gflow_browser_strategy").read_text(encoding="utf-8") == "chrome"

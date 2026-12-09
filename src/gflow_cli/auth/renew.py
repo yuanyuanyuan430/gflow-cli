@@ -58,7 +58,11 @@ _LABS_REFRESH_TIMEOUT_S = 20.0
 _LABS_POLL_INTERVAL_S = 1.0
 #: Verdicts observed on accounts Flow holds at /about (2026-10-14/15): the verifier
 #: says fine, or Google-but-not-Flow. Only these are re-labelled `public_landing`.
-_ABOUT_VERDICTS = (FlowSessionOutcome.AUTHENTICATED, FlowSessionOutcome.GOOGLE_SESSION_ONLY)
+_ABOUT_VERDICTS = (
+    FlowSessionOutcome.AUTHENTICATED,
+    FlowSessionOutcome.GOOGLE_SESSION_ONLY,
+    FlowSessionOutcome.IDENTITY_RECHECK_PENDING,
+)
 
 
 @dataclass(frozen=True)
@@ -86,7 +90,9 @@ class RenewResult:
         (authenticated, google_session_only); any other verdict is reported as itself.
         """
         outcome = self.verdict.outcome
-        if self.landing == "public" and outcome in _ABOUT_VERDICTS:
+        if outcome is FlowSessionOutcome.IDENTITY_RECHECK_PENDING or (
+            self.landing == "public" and outcome in _ABOUT_VERDICTS
+        ):
             return "public_landing"
         if outcome is not FlowSessionOutcome.AUTHENTICATED:
             return self.verdict.outcome.value

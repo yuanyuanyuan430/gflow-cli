@@ -4,7 +4,11 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from gflow_cli.auth.verification import _verify_migrated_workspace, record_account
+from gflow_cli.auth.verification import (
+    FlowSessionOutcome,
+    _verify_migrated_workspace,
+    record_account,
+)
 
 
 def page_mock(url="https://flow.google.com/", ready=True, status=200):
@@ -33,10 +37,19 @@ async def test_workspace_survives_myaccount_network_failure():
 
 
 @pytest.mark.asyncio
+async def test_about_page_reports_identity_recheck_pending():
+    page = page_mock("https://flow.google.com/about", ready=True, status=200)
+    ctx = MagicMock(new_page=AsyncMock(return_value=page))
+    status = await _verify_migrated_workspace(ctx, "test")
+    assert status is not None
+    assert status.outcome is FlowSessionOutcome.IDENTITY_RECHECK_PENDING
+    assert not status.authenticated
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url,ready,status",
     [
-        ("https://flow.google.com/about", True, 200),
         ("https://accounts.google.com/challenge/pwd", True, 200),
         ("https://flow.google.com.evil.test/", True, 200),
         ("https://flow.google.com/", False, 200),

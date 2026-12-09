@@ -7,7 +7,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from structlog.testing import capture_logs
 
-from gflow_cli.auth.internal_chromium import UNVERIFIED_HINT, UNVERIFIED_MESSAGE
+from gflow_cli.auth.internal_chromium import (
+    UNVERIFIED_HINT,
+    UNVERIFIED_MESSAGE,
+    login_window_geometry_args,
+)
 from gflow_cli.auth.real_chrome import GEMINI_URL
 from gflow_cli.auth.strategies import InternalChromiumStrategy, RealChromeStrategy
 from gflow_cli.auth.verification import FlowSessionOutcome, FlowSessionStatus
@@ -105,8 +109,8 @@ class TestRealChromeStrategy:
         assert "--enable-automation" not in args_list
         assert not any("--remote-debugging-port" in a for a in args_list)
         assert GEMINI_URL in args_list  # Chrome opens directly on the Flow page
-        # Login window matches the generation viewport (#315 consistency).
-        assert "--window-size=1920,1080" in args_list
+        expected_size, _ = login_window_geometry_args()
+        assert expected_size in args_list
 
     @pytest.mark.asyncio
     async def test_real_chrome_success_writes_marker(self, tmp_path: Path) -> None:
@@ -522,7 +526,8 @@ class TestInternalChromiumStrategy:
         # #315: log in at the size generation runs at — through the REAL OS
         # window. An explicit viewport makes Playwright emulate that size and
         # pushes Google's sign-in form off-screen on smaller/scaled displays.
-        assert "--window-size=1920,1080" in launch_args
+        expected_size, _ = login_window_geometry_args()
+        assert expected_size in launch_args
         assert kwargs.get("no_viewport") is True
         assert "viewport" not in kwargs
         # Load-bearing beyond auth: macOS keychain prompt on the profile (#222).
@@ -724,6 +729,22 @@ class TestInternalChromiumLabsGone:
         page.goto = AsyncMock()
         page.is_closed = MagicMock(return_value=False)
         page.request.get = AsyncMock(return_value=resp)
+        page.evaluate = AsyncMock(return_value="wiz-snlm0e-token")
+        anchor = MagicMock(name="anchor")
+        anchor.is_visible = AsyncMock(return_value=True)
+        unavailable = MagicMock(name="unavailable")
+        unavailable.is_visible = AsyncMock(return_value=False)
+        signout = MagicMock(name="signout")
+        signout.count = AsyncMock(return_value=0)
+
+        def _locator(selector: str) -> MagicMock:
+            if "unavailable" in selector:
+                return MagicMock(first=unavailable)
+            if "SignOutOptions" in selector:
+                return MagicMock(first=signout)
+            return MagicMock(first=anchor)
+
+        page.locator.side_effect = _locator
         ctx = MagicMock(name="ctx")
         ctx.pages = [page]
         ctx.cookies = AsyncMock(return_value=self.MIGRATED_JAR)
@@ -763,7 +784,7 @@ class TestInternalChromiumLabsGone:
         )
         profile_dir, verify = await self._login(tmp_path, verdict)
 
-        verify.assert_awaited_once_with(profile_dir, source="internal")
+        verify.assert_awaited_once_with(profile_dir, source="internal", require_email=True)
         assert (profile_dir / ".gflow_account").read_text(encoding="utf-8") == "test@example.com"
         # Bundled Chromium is not a chrome-strategy profile; never claim it is.
         assert not (profile_dir / ".gflow_browser_strategy").exists()
@@ -955,25 +976,28 @@ class TestSessionPollStaysOffTheOAuthHandshake:
 
     @pytest.mark.asyncio
     async def test_migrated_host_still_polls(self) -> None:
-        """A migrated account lands on flow.google.com and must still be detected.
-
-        The labs app `location.replace`s a migrated account onto flow.google.com right
-        after the callback returns. Gating the poll on labs alone would go False there
-        and never come back, reproducing the 600 s timeout this guard exists to fix —
-        on every account the maintainer actually owns.
-        """
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
-
-        resp = MagicMock(name="resp")
-        resp.status = 200
-        resp.text = AsyncMock(
-            return_value='{"user":{"email":"test@example.com"},"expires":"2099-01-01"}'
-        )
 
         page = MagicMock(name="page")
         page.url = "https://flow.google.com/project/abc123"
         page.is_closed = MagicMock(return_value=False)
-        page.request.get = AsyncMock(return_value=resp)
+        page.evaluate = AsyncMock(return_value="wiz-snlm0e-token")
+        anchor = MagicMock(name="anchor")
+        anchor.is_visible = AsyncMock(return_value=True)
+        unavailable = MagicMock(name="unavailable")
+        unavailable.is_visible = AsyncMock(return_value=False)
+        signout = MagicMock(name="signout")
+        signout.count = AsyncMock(return_value=1)
+        signout.get_attribute = AsyncMock(return_value="Google Account: Test (test@example.com)")
+
+        def _locator(selector: str) -> MagicMock:
+            if "unavailable" in selector:
+                return MagicMock(first=unavailable)
+            if "SignOutOptions" in selector:
+                return MagicMock(first=signout)
+            return MagicMock(first=anchor)
+
+        page.locator.side_effect = _locator
 
         ctx = MagicMock(name="ctx")
         ctx.cookies = AsyncMock(return_value=[{"name": "SAPISID", "value": "x"}])
@@ -983,63 +1007,76 @@ class TestSessionPollStaysOffTheOAuthHandshake:
 
         assert session is not None
         assert session.user_email == "test@example.com"
-        page.request.get.assert_awaited()
 
 
-class TestMigratedHostStopSignal:
-    """#849 — the labs oracle never answers for an account served flow.google.com,
-    so without a second stop signal the login window is held open to the deadline
-    while the banner promises gflow will close it.
-
-    The signal is deliberately NOT an authentication decision: it ends a wait, and
-    `verify_flow_profile` still asks a server about what landed on disk. Which is
-    exactly why it is gated on `raise_on_close=False` — the flag that already means
-    "this caller owns that fallback oracle".
-    """
-
+class TestMigratedHostThreeLockGate:
     @staticmethod
-    def _page(url: str = "https://flow.google.com/project/abc123", status: int = 200) -> MagicMock:
+    def _page(
+        url: str = "https://flow.google.com/project/abc123",
+        *,
+        workspace_ready: bool = False,
+        unavailable: bool = False,
+        snlm0e: str | None = None,
+    ) -> MagicMock:
         page = MagicMock(name="page")
         page.url = url
         page.is_closed = MagicMock(return_value=False)
-        # `200 {}` with a Google session: the migrated account's forever-answer. Since
-        # 2026-10-22 labs answers `410 {"error"}` to everyone instead (#1023).
-        resp = MagicMock(name="resp")
-        resp.status = status
-        resp.text = AsyncMock(return_value="{}" if status == 200 else '{"error":"gone"}')
-        page.request.get = AsyncMock(return_value=resp)
+        page.evaluate = AsyncMock(return_value=snlm0e)
+        anchor = MagicMock(name="anchor")
+        anchor.is_visible = AsyncMock(return_value=workspace_ready)
+        unavail = MagicMock(name="unavail")
+        unavail.is_visible = AsyncMock(return_value=unavailable)
+        signout = MagicMock(name="signout")
+        signout.count = AsyncMock(return_value=0)
+
+        def _locator(selector: str) -> MagicMock:
+            if "unavailable" in selector:
+                return MagicMock(first=unavail)
+            if "SignOutOptions" in selector:
+                return MagicMock(first=signout)
+            return MagicMock(first=anchor)
+
+        page.locator.side_effect = _locator
         return page
 
-    #: Both halves of a migrated session, as Chrome reports them.
     MIGRATED_JAR = [
         {"name": "SAPISID", "value": "x", "domain": ".google.com"},
         {"name": "__Secure-OSID", "value": "y", "domain": ".flow.google.com"},
     ]
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("status", [200, 410])
-    async def test_stops_waiting_when_the_migrated_pair_is_present(self, status: int) -> None:
+    async def test_stale_migrated_cookies_alone_never_close_window(self) -> None:
+        from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
+
+        page = self._page(workspace_ready=False, snlm0e=None)
+        ctx = MagicMock(name="ctx")
+        ctx.cookies = AsyncMock(return_value=self.MIGRATED_JAR)
+
+        with (
+            patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
+            pytest.raises(AuthLoginTimeoutError),
+        ):
+            await poll_session_until_authenticated(ctx, page, 0.05, "chrome", raise_on_close=False)
+
+    @pytest.mark.asyncio
+    async def test_three_lock_gate_authenticates_migrated_workspace(self) -> None:
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
         from gflow_cli.auth.verification import FlowSessionOutcome
 
-        page = self._page(status=status)
+        page = self._page(workspace_ready=True, unavailable=False, snlm0e="token-123")
         ctx = MagicMock(name="ctx")
         ctx.cookies = AsyncMock(return_value=self.MIGRATED_JAR)
 
         with patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()):
             session = await poll_session_until_authenticated(
-                ctx, page, 600, "chrome", raise_on_close=False
+                ctx, page, 5, "chrome", raise_on_close=False
             )
 
-        # Returned, not timed out — and honest about what it saw: the labs oracle
-        # still says GOOGLE_SESSION_ONLY. Nothing here claims authentication.
         assert session is not None
-        assert session.outcome is FlowSessionOutcome.GOOGLE_SESSION_ONLY
+        assert session.outcome is FlowSessionOutcome.AUTHENTICATED
 
     @pytest.mark.asyncio
     async def test_google_sso_cookie_alone_is_not_the_signal(self) -> None:
-        """Signed in to Google is not signed in to Flow — it is the state the poll
-        exists to wait through, and the one every non-migrated login passes through."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
 
         page = self._page()
@@ -1050,16 +1087,13 @@ class TestMigratedHostStopSignal:
             patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
             pytest.raises(AuthLoginTimeoutError),
         ):
-            await poll_session_until_authenticated(ctx, page, 1, "chrome", raise_on_close=False)
+            await poll_session_until_authenticated(ctx, page, 0.05, "chrome", raise_on_close=False)
 
     @pytest.mark.asyncio
-    async def test_a_caller_without_a_fallback_oracle_keeps_waiting(self) -> None:
-        """A caller that never runs `verify_flow_profile` must not stop on a signal
-        that proves nothing: it would hold an unverified profile and call the login
-        a success."""
+    async def test_unavailable_screen_blocks_authentication(self) -> None:
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
 
-        page = self._page()
+        page = self._page(workspace_ready=True, unavailable=True, snlm0e="token-123")
         ctx = MagicMock(name="ctx")
         ctx.cookies = AsyncMock(return_value=self.MIGRATED_JAR)
 
@@ -1067,13 +1101,12 @@ class TestMigratedHostStopSignal:
             patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
             pytest.raises(AuthLoginTimeoutError),
         ):
-            await poll_session_until_authenticated(ctx, page, 1, "internal")
+            await poll_session_until_authenticated(
+                ctx, page, 0.05, "internal", raise_on_close=False
+            )
 
     @pytest.mark.asyncio
     async def test_a_signed_out_window_is_never_closed_out_from_under_the_user(self) -> None:
-        """The cookie pair can be stale — a previous session's — while the user is
-        typing their password on accounts.google.com. `_is_safe_to_probe_session`
-        short-circuits the loop there, so the signal is never even reached."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
 
         page = self._page(url="https://accounts.google.com/v3/signin/identifier")
@@ -1084,31 +1117,22 @@ class TestMigratedHostStopSignal:
             patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
             pytest.raises(AuthLoginTimeoutError),
         ):
-            await poll_session_until_authenticated(ctx, page, 1, "chrome", raise_on_close=False)
+            await poll_session_until_authenticated(ctx, page, 0.05, "chrome", raise_on_close=False)
 
         ctx.cookies.assert_not_awaited()
 
 
 class TestPendingIdentityRecheck:
-    """#902 — valid cookies, but Flow routes the account to `/about` because Google
-    wants it to "Confirm it's you". The session probe says yes in 0.4 s, so the login
-    used to close Chrome before the hop and report `[OK]` on an account that stayed
-    broken. The login must watch where the page LANDS, not only what the cookies say.
-    Evidence: docs/superpowers/spikes/2026-09-23-about-cta-leads-to-google-reauth.md.
-    """
-
     ABOUT = "https://flow.google.com/about"
     APP = "https://flow.google.com/"
 
     @staticmethod
-    def _page(urls: list[str], *, closed_after: int | None = None) -> MagicMock:
-        """A page whose URL advances one step per session probe.
-
-        ``closed_after`` = number of probes after which the window reports closed.
-        """
+    def _page(
+        urls: list[str], *, closed_after: int | None = None
+    ) -> tuple[MagicMock, dict[str, int]]:
         page = MagicMock(name="page")
         page.url = urls[0]
-        probes = {"n": 0}
+        state = {"n": 0}
         resp = MagicMock(name="resp")
         resp.status = 200
         resp.text = AsyncMock(
@@ -1116,15 +1140,32 @@ class TestPendingIdentityRecheck:
         )
 
         async def _get(*_a: object, **_k: object) -> MagicMock:
-            probes["n"] += 1
-            page.url = urls[min(probes["n"], len(urls) - 1)]
+            state["n"] += 1
+            page.url = urls[min(state["n"], len(urls) - 1)]
             return resp
 
         page.request.get = AsyncMock(side_effect=_get)
+        page.evaluate = AsyncMock(return_value="wiz-snlm0e-token")
+        anchor = MagicMock(name="anchor")
+        anchor.is_visible = AsyncMock(return_value=True)
+        unavail = MagicMock(name="unavail")
+        unavail.is_visible = AsyncMock(return_value=False)
+        signout = MagicMock(name="signout")
+        signout.count = AsyncMock(return_value=1)
+        signout.get_attribute = AsyncMock(return_value="Google Account: Test (test@example.com)")
+
+        def _locator(selector: str) -> MagicMock:
+            if "unavailable" in selector:
+                return MagicMock(first=unavail)
+            if "SignOutOptions" in selector:
+                return MagicMock(first=signout)
+            return MagicMock(first=anchor)
+
+        page.locator.side_effect = _locator
         page.is_closed = MagicMock(
-            side_effect=lambda: closed_after is not None and probes["n"] >= closed_after
+            side_effect=lambda: closed_after is not None and state["n"] >= closed_after
         )
-        return page
+        return page, state
 
     @staticmethod
     def _ctx() -> MagicMock:
@@ -1134,15 +1175,16 @@ class TestPendingIdentityRecheck:
 
     @pytest.mark.asyncio
     async def test_close_on_about_is_not_a_success(self) -> None:
-        """The 2026-09-23 denon82 run: valid session, page on `/about`, window closed.
-        Returning None would hand the decision to `verify_flow_profile`, which reads
-        the same healthy cookies and prints `[OK]` — the bug, one layer down."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
         from gflow_cli.errors import IdentityRecheckPendingError
 
-        page = self._page([self.ABOUT], closed_after=1)
+        page, state = self._page([self.ABOUT], closed_after=1)
+
+        async def _sleep(_s: float) -> None:
+            state["n"] += 1
+
         with (
-            patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
+            patch("gflow_cli.auth.internal_chromium.asyncio.sleep", _sleep),
             pytest.raises(IdentityRecheckPendingError) as excinfo,
         ):
             await poll_session_until_authenticated(
@@ -1150,7 +1192,6 @@ class TestPendingIdentityRecheck:
             )
 
         assert "Confirm it's you" in (excinfo.value.remediation_hint or "")
-        # Exit 12 via the isinstance walk — no new exit code.
         assert isinstance(excinfo.value, AuthLoginTimeoutError)
 
     @pytest.mark.asyncio
@@ -1158,28 +1199,25 @@ class TestPendingIdentityRecheck:
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
         from gflow_cli.errors import IdentityRecheckPendingError
 
-        page = self._page([self.ABOUT])
+        page, _ = self._page([self.ABOUT])
         with (
             patch("gflow_cli.auth.internal_chromium.asyncio.sleep", AsyncMock()),
             pytest.raises(IdentityRecheckPendingError),
         ):
             await poll_session_until_authenticated(
-                self._ctx(), page, 1, "chrome", raise_on_close=False
+                self._ctx(), page, 0.05, "chrome", raise_on_close=False
             )
 
     @pytest.mark.asyncio
     async def test_hop_after_the_probe_is_still_seen(self) -> None:
-        """The race that produced #902: the probe answers while the page is still on
-        the app URL, and Flow's client-side hop to `/about` lands afterwards."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
         from gflow_cli.errors import IdentityRecheckPendingError
 
-        page = self._page(["https://flow.google.com/fx/tools/flow"], closed_after=2)
+        page, state = self._page(["https://flow.google.com/fx/tools/flow"], closed_after=2)
 
-        # The probe has answered with the page still on the app URL; the hop lands
-        # during the first settle tick, as it does ~340 ms after navigation live.
         async def _sleep(_s: float) -> None:
             page.url = self.ABOUT
+            state["n"] += 1
 
         with (
             patch("gflow_cli.auth.internal_chromium.asyncio.sleep", _sleep),
@@ -1191,25 +1229,19 @@ class TestPendingIdentityRecheck:
 
     @pytest.mark.asyncio
     async def test_completing_the_recheck_ends_in_success(self) -> None:
-        """Measured: finishing "Confirm it's you" by hand cleared `/about` (0/2 after,
-        6/6 before). Once the page reaches the app, the login succeeds as before."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
 
-        # probe 1 on /about -> user goes to Google -> back on the app.
-        page = self._page(
-            [
-                self.ABOUT,
-                self.ABOUT,
-                "https://accounts.google.com/v3/signin/challenge/pwd",
-                self.APP,
-            ]
-        )
+        urls = [
+            self.ABOUT,
+            self.ABOUT,
+            "https://accounts.google.com/v3/signin/challenge/pwd",
+            self.APP,
+        ]
+        page, state = self._page(urls)
 
-        # Once on Google's host the probe is (rightly) skipped, so advance the URL
-        # from the sleep instead, to model the user finishing the password step.
         async def _sleep(_s: float) -> None:
-            if page.url.startswith("https://accounts.google.com"):
-                page.url = self.APP
+            state["n"] += 1
+            page.url = urls[min(state["n"], len(urls) - 1)]
 
         with patch("gflow_cli.auth.internal_chromium.asyncio.sleep", _sleep):
             session = await poll_session_until_authenticated(
@@ -1221,11 +1253,9 @@ class TestPendingIdentityRecheck:
 
     @pytest.mark.asyncio
     async def test_labs_landing_is_not_watched(self) -> None:
-        """`/about` was measured on flow.google.com only (`flow_landing_kind` scopes
-        "public" to it), so a labs-served login keeps today's instant close."""
         from gflow_cli.auth.internal_chromium import poll_session_until_authenticated
 
-        page = self._page(["https://labs.google/fx/tools/flow"])
+        page, _ = self._page(["https://labs.google/fx/tools/flow"])
         sleep = AsyncMock()
         with patch("gflow_cli.auth.internal_chromium.asyncio.sleep", sleep):
             session = await poll_session_until_authenticated(self._ctx(), page, 600, "chrome")

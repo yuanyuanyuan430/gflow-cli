@@ -22,13 +22,13 @@ class AuthStrategyFactory:
     def __init__(self) -> None:
         self._strategies: dict[str, type[AuthStrategy]] = {
             "chrome": RealChromeStrategy,
+            "clean-chrome": RealChromeStrategy,
             "internal": InternalChromiumStrategy,
         }
 
     def create(self, mode: str) -> AuthStrategy:
         """Create an authentication strategy based on the requested mode and system state."""
         timeout = get_settings().auth_login_timeout
-        # T2.4: auto mode probes for Real Chrome; falls back to internal if missing.
         if mode == "auto":
             if self._is_chrome_available():
                 return RealChromeStrategy(timeout_seconds=timeout)
@@ -39,18 +39,20 @@ class AuthStrategyFactory:
             return InternalChromiumStrategy(timeout_seconds=timeout)
 
         if mode not in self._strategies:
-            msg = f"Unknown auth browser mode '{mode}'. Supported: auto, chrome, internal."
-            raise ConfigurationError(
-                msg,
+            msg = (
+                f"Unknown auth browser mode '{mode}'. "
+                "Supported: auto, chrome, clean-chrome, internal."
             )
+            raise ConfigurationError(msg)
 
-        if mode == "chrome":
+        if mode in ("chrome", "clean-chrome"):
             if not self._is_chrome_available():
                 msg = "Chrome binary not found. Install Google Chrome or use '--browser internal'."
-                raise ConfigurationError(
-                    msg,
-                )
-            return RealChromeStrategy(timeout_seconds=timeout)
+                raise ConfigurationError(msg)
+            return RealChromeStrategy(
+                timeout_seconds=timeout,
+                clean_chrome=(mode == "clean-chrome"),
+            )
 
         return InternalChromiumStrategy(timeout_seconds=timeout)
 

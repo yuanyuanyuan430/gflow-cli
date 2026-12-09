@@ -899,12 +899,11 @@ def _migrated_mock(
     final_url: str = "https://myaccount.google.com/?hl=en",
     body: str = "<div>someone@gmail.com</div>",
     get_side_effect: object = None,
+    workspace_url: str = "https://flow.google.com/",
+    workspace_ready: bool = True,
+    workspace_status: int = 200,
+    workspace_label: str = "",
 ) -> MagicMock:
-    """A persistent context whose `request.get` reports BOTH a body and a final URL.
-
-    The URL is the part that matters: it is the server-attested half of the oracle.
-    `_build_verify_mock` predates that and sets no `.url`, so this cannot reuse it.
-    """
     if cookies is None:
         cookies = [
             {"name": "SAPISID", "domain": ".google.com"},
@@ -922,9 +921,23 @@ def _migrated_mock(
         else AsyncMock(return_value=resp)
     )
 
+    page = MagicMock(name="page")
+    page.url = workspace_url
+    page.goto = AsyncMock(return_value=MagicMock(status=workspace_status))
+    anchor = MagicMock(name="anchor")
+    anchor.wait_for = AsyncMock(side_effect=None if workspace_ready else TimeoutError())
+    anchor.is_visible = AsyncMock(return_value=workspace_ready)
+    label = MagicMock(name="label")
+    label.count = AsyncMock(return_value=1 if workspace_label else 0)
+    label.get_attribute = AsyncMock(return_value=workspace_label)
+    page.locator.side_effect = lambda selector: MagicMock(
+        first=label if "SignOutOptions" in selector else anchor
+    )
+
     ctx = MagicMock(name="ctx")
     ctx.cookies = AsyncMock(return_value=cookies)
     ctx.request = request
+    ctx.new_page = AsyncMock(return_value=page)
     ctx.close = AsyncMock()
     ctx.add_init_script = AsyncMock()
 
@@ -988,23 +1001,34 @@ class TestMigratedHostFallback:
         assert result.user_email == "dev@axelate.io", "a stray address won the label"
 
     @pytest.mark.asyncio
-    async def test_a_redirect_off_myaccount_is_refused(
+    async def test_a_redirect_off_myaccount_does_not_veto_verified_workspace(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """A revoked session is redirected to sign-in — and cookies outlive revocation.
-
-        This is the case the cookie check alone cannot catch: the jar on disk survives a
-        password change or a "sign out of all devices", so cookie presence is a gate,
-        never a proof. The landing URL is what the server actually attests.
-        """
         from gflow_cli.auth.verification import _verify_migrated_host_fallback
 
         self._patch(
             monkeypatch,
             _migrated_mock(
                 final_url="https://accounts.google.com/v3/signin/identifier?continue=...",
-                # The sign-in page carries addresses too; body content must not save it.
                 body="<a>support@google.com</a>",
+            ),
+        )
+        result = await _verify_migrated_host_fallback(tmp_path, "t")
+        assert result is not None
+        assert result.outcome is FlowSessionOutcome.AUTHENTICATED
+        assert result.user_email is None
+
+    @pytest.mark.asyncio
+    async def test_a_redirect_off_flow_workspace_is_refused(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        from gflow_cli.auth.verification import _verify_migrated_host_fallback
+
+        self._patch(
+            monkeypatch,
+            _migrated_mock(
+                workspace_url="https://accounts.google.com/v3/signin/identifier?continue=...",
+                workspace_ready=False,
             ),
         )
         assert await _verify_migrated_host_fallback(tmp_path, "t") is None
@@ -1066,7 +1090,10 @@ class TestMigratedHostFallback:
         mock_ap = _migrated_mock(get_side_effect=TimeoutError("slow"))
         self._patch(monkeypatch, mock_ap)
 
-        assert await verification._verify_migrated_host_fallback(tmp_path, "t") is attested
+        result = await verification._verify_migrated_host_fallback(tmp_path, "t")
+        assert result is not None
+        assert result.outcome is FlowSessionOutcome.AUTHENTICATED
+        assert result.user_email == "a@example.com"
         pw = mock_ap.return_value.__aenter__.return_value
         kwargs = pw.chromium.launch_persistent_context.await_args.kwargs
         assert "--enable-automation" in kwargs["ignore_default_args"]
