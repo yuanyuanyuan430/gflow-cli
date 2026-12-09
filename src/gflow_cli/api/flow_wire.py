@@ -38,6 +38,7 @@ unallowed RPCs outside the reads ``nzlxg``, ``HTrJv``, ``UpteDb``, ``Zzl0ze`` an
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import json
 import re
 import secrets
@@ -49,7 +50,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import TYPE_CHECKING, Any, cast
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import getproxies
 
 import httpx
@@ -233,8 +234,76 @@ def _restore_signed_out(
         _signed_out[profile_dir] = previous
 
 
-def _has_proxy_entry(proxies: Mapping[str, str]) -> bool:
-    return any(k != "no" and bool(v) for k, v in proxies.items())
+_PROXY_PRIORITY = ("https", "all", "socks5", "socks5h", "socks4", "socks")
+_HTTP_PROXY_SCHEMES = frozenset({"http", "https"})
+_SOCKS_PROXY_SCHEMES = frozenset({"socks4", "socks5", "socks5h"})
+_FLOW_HOST = "flow.google.com"
+_FLOW_PORT = 443
+_UNSET: Any = object()
+
+
+def _has_h2() -> bool:
+    return importlib.util.find_spec("h2") is not None
+
+
+def _has_socksio() -> bool:
+    return importlib.util.find_spec("socksio") is not None
+
+
+def _normalize_proxy(key: str, raw: str) -> str:
+    value = raw.strip()
+    if "://" in value:
+        return value
+    scheme = "socks5" if key.startswith("socks") else "http"
+    return f"{scheme}://{value}"
+
+
+def _select_proxy_from_mapping(proxies: Mapping[str, str]) -> str | None:
+    lowered = {k.lower(): v for k, v in proxies.items() if k.lower() != "no" and v and v.strip()}
+    for key in _PROXY_PRIORITY:
+        if key in lowered:
+            return _normalize_proxy(key, lowered[key])
+    return None
+
+
+def _parse_no_proxy_pattern(rule: str, port: int) -> str | None:
+    if "://" in rule:
+        parsed = urlsplit(rule)
+        if parsed.scheme != "https" or not parsed.hostname:
+            return None
+        if parsed.port is not None and parsed.port != port:
+            return None
+        return parsed.hostname
+    if ":" in rule and not rule.startswith("["):
+        candidate_host, candidate_port = rule.rsplit(":", 1)
+        if candidate_port.isdigit():
+            return candidate_host if int(candidate_port) == port else None
+    return rule
+
+
+def _no_proxy_entry_matches(entry: str, host: str, port: int) -> bool:
+    rule = entry.strip().lower()
+    if not rule:
+        return False
+    if rule == "*":
+        return True
+    pattern = _parse_no_proxy_pattern(rule, port)
+    if not pattern:
+        return False
+    if pattern.startswith("*."):
+        pattern = pattern[1:]
+    bare = pattern.lstrip(".")
+    return bool(bare) and (host == bare or host.endswith(f".{bare}"))
+
+
+def _no_proxy_matches(
+    proxies: Mapping[str, str], host: str = _FLOW_HOST, port: int = _FLOW_PORT
+) -> bool:
+    for key, value in proxies.items():
+        if key.lower() == "no" and value:
+            if any(_no_proxy_entry_matches(part, host, port) for part in value.split(",")):
+                return True
+    return False
 
 
 def _native_os_proxies() -> Mapping[str, str]:
@@ -247,16 +316,47 @@ def _native_os_proxies() -> Mapping[str, str]:
     return cast("Mapping[str, str]", getter()) if callable(getter) else {}
 
 
-def _proxy_configured(settings: Settings) -> bool:
-    # A proxy anywhere (gflow's, the environment's, the OS's) means the browser and a
-    # direct request may leave by different routes; the session cookies must not.
-    if settings.browser_proxy:
-        return True
+def resolve_effective_proxy(settings: Settings | None = None) -> str | None:
+    active = settings or get_settings()
+    if active.browser_proxy and active.browser_proxy.strip():
+        return active.browser_proxy.strip()
     proxies = getproxies()
-    if _has_proxy_entry(proxies):
+    if _no_proxy_matches(proxies):
+        return None
+    selected = _select_proxy_from_mapping(proxies)
+    if selected is not None:
+        return selected
+    has_other_env = any(k.lower() != "no" and v and v.strip() for k, v in proxies.items())
+    if not has_other_env and any(k.lower() == "no" for k in proxies):
+        native = _native_os_proxies()
+        if _no_proxy_matches(native):
+            return None
+        return _select_proxy_from_mapping(native)
+    return None
+
+
+def is_proxy_url_supported(proxy: str | None) -> bool:
+    if proxy is None:
         return True
-    # CPython's getproxies() skips the OS proxy lookup whenever env contains NO_PROXY alone.
-    return bool("no" in proxies and _has_proxy_entry(_native_os_proxies()))
+    parsed = urlsplit(proxy)
+    scheme = parsed.scheme.lower()
+    if not parsed.hostname:
+        return False
+    if scheme in _HTTP_PROXY_SCHEMES:
+        return True
+    if scheme in _SOCKS_PROXY_SCHEMES:
+        return _has_socksio()
+    return False
+
+
+def proxy_supported(settings: Settings | None = None) -> bool:
+    if settings is None and proxy_configured is not _DEFAULT_PROXY_CONFIGURED:
+        return not proxy_configured()
+    return is_proxy_url_supported(resolve_effective_proxy(settings))
+
+
+def _proxy_configured(settings: Settings) -> bool:
+    return resolve_effective_proxy(settings) is not None
 
 
 def reset_state() -> None:
@@ -504,11 +604,77 @@ async def _read_cookies(profile_dir: Path) -> list[tuple[str, str]]:
     return await asyncio.wait_for(future, _TOTAL_S)
 
 
+read_cookies = _read_cookies
+
+
 def proxy_configured() -> bool:
-    """Whether gflow's, the environment's or the OS's proxy is set: the one proxy rule for
-    the wire reads and the direct route (``_proxy_configured``, which also sees an OS proxy
-    that ``getproxies()`` skips when the environment holds ``NO_PROXY`` alone)."""
     return _proxy_configured(get_settings())
+
+
+_DEFAULT_PROXY_CONFIGURED = proxy_configured
+
+
+def make_http_client(
+    settings: Settings | None = None,
+    *,
+    timeout: httpx.Timeout | None = None,
+    proxy: Any = _UNSET,
+) -> httpx.AsyncClient:
+    effective_proxy: str | None = (
+        resolve_effective_proxy(settings) if proxy is _UNSET else cast("str | None", proxy)
+    )
+    return httpx.AsyncClient(
+        proxy=effective_proxy,
+        http2=_has_h2(),
+        follow_redirects=False,
+        trust_env=False,
+        timeout=timeout or httpx.Timeout(_TOTAL_S, connect=_CONNECT_S),
+        cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
+    )
+
+
+async def _load_wire_cookies(
+    profile_dir: Path,
+    deadline: float,
+    cached_cookies: list[tuple[str, str]] | None,
+) -> list[tuple[str, str]]:
+    if cached_cookies is not None:
+        if not cached_cookies:
+            raise WireReadUnavailable(WireFallbackReason.STORE_UNREADABLE)
+        return cached_cookies
+    try:
+        async with asyncio.timeout_at(deadline):
+            cookies = await _read_cookies(profile_dir)
+    except (CookieStoreUnreadable, TimeoutError):
+        raise WireReadUnavailable(WireFallbackReason.STORE_UNREADABLE) from None
+    if not cookies:
+        raise WireReadUnavailable(WireFallbackReason.STORE_UNREADABLE)
+    return cookies
+
+
+async def _send_rpc_with_client(
+    client: httpx.AsyncClient,
+    profile_dir: Path,
+    rpcid: str,
+    headers: dict[str, str],
+    payload: list[Any] | None,
+    deadline: float,
+) -> httpx.Response:
+    sent = False
+    try:
+        async with asyncio.timeout_at(deadline):
+            tokens = await _shell_tokens(client, profile_dir, headers, rpcid)
+            _gate(profile_dir, rpcid)
+            request = _rpc_request(rpcid, tokens, headers, payload=payload)
+            sent = rpcid in _WRITE_RPCIDS
+            response = await _send(client, request)
+            _check(response, profile_dir, rpcid=rpcid)
+    except (httpx.ConnectError, httpx.ConnectTimeout):
+        raise WireReadUnavailable(WireFallbackReason.NETWORK) from None
+    except (TimeoutError, httpx.RequestError):
+        reason = WireFallbackReason.REPLY_LOST if sent else WireFallbackReason.NETWORK
+        raise WireReadUnavailable(reason) from None
+    return response
 
 
 async def _execute_direct_rpc(
@@ -518,55 +684,44 @@ async def _execute_direct_rpc(
     *,
     settings: Settings | None = None,
     total_s: float | None = None,
+    client: httpx.AsyncClient | None = None,
+    cookies: list[tuple[str, str]] | None = None,
+    effective_proxy: Any = _UNSET,
 ) -> tuple[httpx.Response, float]:
-    require_in_home(profile_dir)  # before anything reads the profile (row 19)
+    require_in_home(profile_dir)
     if (profile_dir / ACCOUNT_MISMATCH_FILE).is_file():
         raise WireReadUnavailable(WireFallbackReason.ACCOUNT_MISMATCH)
     _gate(profile_dir, rpcid)
-    if _proxy_configured(settings or get_settings()):
+    active = settings or get_settings()
+    allowed = (
+        proxy_supported(settings)
+        if effective_proxy is _UNSET
+        else is_proxy_url_supported(cast("str | None", effective_proxy))
+    )
+    if not allowed:
         raise WireReadUnavailable(WireFallbackReason.PROXY_CONFIGURED)
     if (ua := _user_agent(profile_dir)) is None:
         raise WireReadUnavailable(WireFallbackReason.NO_CHROME_VERSION)
     started = time.perf_counter()
-    budget = _TOTAL_S if total_s is None else total_s  # read late: tests shorten _TOTAL_S
-    # One deadline for the cookie read and the HTTP work together (#1821 review).
+    budget = _TOTAL_S if total_s is None else total_s
     deadline = asyncio.get_running_loop().time() + budget
-    try:
-        async with asyncio.timeout_at(deadline):
-            cookies = await _read_cookies(profile_dir)
-    except (CookieStoreUnreadable, TimeoutError):
-        raise WireReadUnavailable(WireFallbackReason.STORE_UNREADABLE) from None
-    if not cookies:
-        raise WireReadUnavailable(WireFallbackReason.STORE_UNREADABLE)
-    sent = False
+    resolved_cookies = await _load_wire_cookies(profile_dir, deadline, cookies)
     headers = {
         "user-agent": ua,
         "accept-language": "en-US,en;q=0.9",
-        "cookie": "; ".join(f"{name}={value}" for name, value in cookies),
+        "cookie": "; ".join(f"{name}={value}" for name, value in resolved_cookies),
     }
-    try:
-        async with (
-            asyncio.timeout_at(deadline),
-            httpx.AsyncClient(
-                follow_redirects=False,
-                trust_env=False,  # nothing env-derived (proxies, netrc) reaches this client
-                timeout=httpx.Timeout(budget, connect=_CONNECT_S),
-                # Reject-all jar: a cookie Flow sets is dropped, never sent back or stored.
-                cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
-            ) as client,
-        ):
-            tokens = await _shell_tokens(client, profile_dir, headers, rpcid)
-            _gate(profile_dir, rpcid)  # another read's POST may have been throttled meanwhile
-            request = _rpc_request(rpcid, tokens, headers, payload=payload)
-            sent = rpcid in _WRITE_RPCIDS
-            response = await _send(client, request)
-            _check(response, profile_dir, rpcid=rpcid)
-    except (httpx.ConnectError, httpx.ConnectTimeout):  # nothing reached Flow
-        raise WireReadUnavailable(WireFallbackReason.NETWORK) from None
-    except (TimeoutError, httpx.RequestError):  # incl. DecodingError, a reply read badly
-        # A write cut off after its POST left may have committed: never "nothing happened".
-        reason = WireFallbackReason.REPLY_LOST if sent else WireFallbackReason.NETWORK
-        raise WireReadUnavailable(reason) from None
+    if client is not None:
+        response = await _send_rpc_with_client(
+            client, profile_dir, rpcid, headers, payload, deadline
+        )
+        return response, time.perf_counter() - started
+    async with make_http_client(
+        active, timeout=httpx.Timeout(budget, connect=_CONNECT_S), proxy=effective_proxy
+    ) as owned:
+        response = await _send_rpc_with_client(
+            owned, profile_dir, rpcid, headers, payload, deadline
+        )
     return response, time.perf_counter() - started
 
 
@@ -583,14 +738,31 @@ def _record_wire_host(profile_dir: Path, settings: Settings | None = None) -> No
 
 async def read_credits(profile_dir: Path, *, settings: Settings | None = None) -> CreditsInfo:
     """The balance over the wire, or :class:`WireReadUnavailable`. Never starts a browser."""
-    response, elapsed = await _execute_direct_rpc(profile_dir, "nzlxg", settings=settings)
+    return await _read_credits_impl(profile_dir, settings=settings)
+
+
+async def _read_credits_impl(
+    profile_dir: Path,
+    *,
+    settings: Settings | None = None,
+    client: httpx.AsyncClient | None = None,
+    cookies: list[tuple[str, str]] | None = None,
+    effective_proxy: Any = _UNSET,
+) -> CreditsInfo:
+    response, elapsed = await _execute_direct_rpc(
+        profile_dir,
+        "nzlxg",
+        settings=settings,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
     frames = [payload for rpcid, payload in parse_frames(response.text) if rpcid == "nzlxg"]
     try:
         info = CreditsInfo.from_nzlxg(frames[0] if frames else None)
     except ValueError:
         _tokens.pop(profile_dir, None)
         if codes := [e.code for e in rpc_errors(response.text) if e.code is not None]:
-            # Only the numeric status: a real rate-limit code shows up here before we act on it.
             log.info("credits.wire_rpc_error", codes=codes)
         raise WireReadUnavailable(WireFallbackReason.UNPARSEABLE) from None
     _signed_out.pop(profile_dir, None)
@@ -608,12 +780,22 @@ async def _read_raw_frame(
     event: str,
     settings: Settings | None = None,
     total_s: float | None = None,
+    client: httpx.AsyncClient | None = None,
+    cookies: list[tuple[str, str]] | None = None,
+    effective_proxy: Any = _UNSET,
 ) -> object:
     """The first ``rpcid`` frame Flow sends, raw. An in-band throttle code raises
     :class:`RateLimitError`, any other status code ``RPC_ERROR``, and no frame (or
     undecodable inner JSON) ``UNPARSEABLE``."""
     response, elapsed = await _execute_direct_rpc(
-        profile_dir, rpcid, payload=payload, settings=settings, total_s=total_s
+        profile_dir,
+        rpcid,
+        payload=payload,
+        settings=settings,
+        total_s=total_s,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
     )
     frame = _frame(response.text, profile_dir, rpcid, event)
     if frame is None:
@@ -779,6 +961,9 @@ def _create_outcome_unknown(project_id: str | None = None) -> RpcResponseUnavail
     )
 
 
+create_outcome_unknown = _create_outcome_unknown
+
+
 def _created_project(frame: object, title: str) -> ProjectInfo:
     """``[project_id, [title]]``, Flow's reply to ``jHPbke`` (#1798 spikes)."""
     row = cast("list[object]", frame) if isinstance(frame, list) else []
@@ -795,18 +980,31 @@ def _created_project(frame: object, title: str) -> ProjectInfo:
 async def direct_create_project(
     profile_dir: Path, title: str, *, settings: Settings | None = None
 ) -> ProjectInfo:
-    """Create a titled project on flow.google.com over the wire (``jHPbke``, #1798).
+    """Create a titled project on flow.google.com over the wire (``jHPbke``, #1798)."""
+    return await _direct_create_project_impl(profile_dir, title, settings=settings)
 
-    :class:`WireReadUnavailable` means nothing was created (stopped before the send, a 4xx,
-    RPC codes all 3, 7 or 16): the caller may create through the browser. A reply lost or
-    unreadable after the send raises ``RpcResponseUnavailableError``; a throttle raises
-    ``RateLimitError``. Neither may be retried through the browser.
-    """
+
+async def _direct_create_project_impl(
+    profile_dir: Path,
+    title: str,
+    *,
+    settings: Settings | None = None,
+    client: httpx.AsyncClient | None = None,
+    cookies: list[tuple[str, str]] | None = None,
+    effective_proxy: Any = _UNSET,
+) -> ProjectInfo:
     title = check_name(title, field="title")
     payload: list[Any] = ["projects/*", [None, [title]], [None, 22]]
     try:
         response, elapsed = await _execute_direct_rpc(
-            profile_dir, "jHPbke", payload, settings=settings, total_s=_WRITE_TOTAL_S
+            profile_dir,
+            "jHPbke",
+            payload,
+            settings=settings,
+            total_s=_WRITE_TOTAL_S,
+            client=client,
+            cookies=cookies,
+            effective_proxy=effective_proxy,
         )
     except WireReadUnavailable as exc:
         if exc.reason is WireFallbackReason.REPLY_LOST:
@@ -817,7 +1015,7 @@ async def direct_create_project(
         _tokens.pop(profile_dir, None)
         codes = [e.code for e in rpc_errors(response.text) if e.rpcid == "jHPbke" and e.code]
         if codes:
-            log.info("project.create_wire_rpc_error", codes=codes)  # only the numeric status
+            log.info("project.create_wire_rpc_error", codes=codes)
         if _RPC_THROTTLED in codes:
             raise _write_throttled("jHPbke", f"RPC status {_RPC_THROTTLED}", _THROTTLE_DEFAULT_S)
         if codes and set(codes) <= _RPC_REFUSED:
@@ -827,6 +1025,110 @@ async def direct_create_project(
     _record_wire_host(profile_dir, settings)
     log.info("project.create_wire", ms=round(elapsed * 1000))
     return info
+
+
+async def execute_pooled_read_credits(
+    profile_dir: Path,
+    *,
+    client: httpx.AsyncClient,
+    cookies: list[tuple[str, str]],
+    settings: Settings | None = None,
+    effective_proxy: Any = _UNSET,
+) -> CreditsInfo:
+    return await _read_credits_impl(
+        profile_dir,
+        settings=settings,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
+
+
+async def execute_pooled_model_catalog(
+    profile_dir: Path,
+    *,
+    client: httpx.AsyncClient,
+    cookies: list[tuple[str, str]],
+    settings: Settings | None = None,
+    effective_proxy: Any = _UNSET,
+) -> object:
+    return await _read_raw_frame(
+        profile_dir,
+        "HTrJv",
+        None,
+        event="model_catalog",
+        settings=settings,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
+
+
+async def execute_pooled_project_page(
+    profile_dir: Path,
+    page_token: str | None,
+    *,
+    client: httpx.AsyncClient,
+    cookies: list[tuple[str, str]],
+    settings: Settings | None = None,
+    effective_proxy: Any = _UNSET,
+) -> object:
+    payload: list[Any] = ["projects/*", PROJECT_PAGE_SIZE, page_token, None, None, None, [1]]
+    return await _read_raw_frame(
+        profile_dir,
+        "UpteDb",
+        payload,
+        event="project_listing",
+        settings=settings,
+        total_s=_PROJECT_PAGE_TOTAL_S,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
+
+
+async def execute_pooled_project_contents(
+    profile_dir: Path,
+    project_id: str,
+    *,
+    client: httpx.AsyncClient,
+    cookies: list[tuple[str, str]],
+    settings: Settings | None = None,
+    effective_proxy: Any = _UNSET,
+) -> object:
+    if not is_media_uuid(project_id):
+        msg = "project id must be a UUID"
+        raise ValueError(msg)
+    return await _read_raw_frame(
+        profile_dir,
+        "Zzl0ze",
+        [f"projects/{project_id}", None, None, None, [1]],
+        event="project_contents",
+        settings=settings,
+        total_s=_PROJECT_PAGE_TOTAL_S,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
+
+
+async def execute_pooled_create_project(
+    profile_dir: Path,
+    title: str,
+    *,
+    client: httpx.AsyncClient,
+    cookies: list[tuple[str, str]],
+    settings: Settings | None = None,
+    effective_proxy: Any = _UNSET,
+) -> ProjectInfo:
+    return await _direct_create_project_impl(
+        profile_dir,
+        title,
+        settings=settings,
+        client=client,
+        cookies=cookies,
+        effective_proxy=effective_proxy,
+    )
 
 
 def session_recovered(profile_dir: Path) -> None:
@@ -857,7 +1159,7 @@ async def health(profile_dir: Path, settings: Settings | None = None) -> dict[st
         return {"status": WireFallbackReason.ACCOUNT_MISMATCH.value, "build": None}
     if not settings.wire_reads:
         return {"status": WireFallbackReason.DISABLED.value, "build": None}
-    if _proxy_configured(settings):
+    if not proxy_supported(settings):
         return {"status": WireFallbackReason.PROXY_CONFIGURED.value, "build": None}
     require_in_home(profile_dir)
     previous = _active_signed_out(profile_dir)

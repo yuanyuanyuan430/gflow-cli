@@ -51,6 +51,8 @@ EXPECTED_TREE: dict[str, bool] = {
     "character voices": False,
     "credits user": False,
     "credits list": False,
+    "daemon status": False,
+    "daemon stop": False,
     "data media": False,
     "data download": False,
     "download": False,

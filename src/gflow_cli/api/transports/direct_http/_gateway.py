@@ -293,10 +293,17 @@ class InFlightGate:
 
 
 def _client(http_transport: httpx.AsyncBaseTransport | None) -> httpx.AsyncClient:
+    proxy = (
+        flow_wire.resolve_effective_proxy()
+        if http_transport is None and flow_wire.proxy_supported()
+        else None
+    )
     return httpx.AsyncClient(
+        proxy=proxy,
+        http2=flow_wire._has_h2(),
         follow_redirects=False,
-        trust_env=False,  # nothing env-derived (proxies, netrc) reaches this client
-        timeout=httpx.Timeout(120.0, connect=10.0),  # a generation takes 16-24 s
+        trust_env=False,
+        timeout=httpx.Timeout(120.0, connect=10.0),
         cookies=CookieJar(policy=DefaultCookiePolicy(allowed_domains=[])),
-        transport=http_transport,  # None = httpx's default; a mock under test
+        transport=http_transport,
     )

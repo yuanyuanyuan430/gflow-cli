@@ -55,10 +55,7 @@ from click.core import ParameterSource
 from rich.console import Console
 from rich.markup import escape
 
-from gflow_cli import auth as auth_mod
-from gflow_cli import json_output, profile_store
-from gflow_cli.api.generation_route import Route, plan_visibility
-from gflow_cli.api.transports.direct_http import _route as direct_route
+from gflow_cli import json_output, paths, profile_store
 from gflow_cli.config import UiMode, get_settings, reset_settings
 from gflow_cli.diagnostics import CLI_FLAGS
 from gflow_cli.display_names import NameRuleError, check_lookup_name, check_name
@@ -67,7 +64,6 @@ from gflow_cli.errors import (
     exit_code_for,
 )
 from gflow_cli.observability import emit_error_event, emit_unhandled_event
-from gflow_cli.tools.runtime import apply_tool, parse_panels_option
 
 if TYPE_CHECKING:
     from collections.abc import (
@@ -81,6 +77,7 @@ if TYPE_CHECKING:
     )
 
     from gflow_cli.api.client import FlowApiClient
+    from gflow_cli.api.generation_route import Route
     from gflow_cli.api.image import GenerateImageRequest
     from gflow_cli.api.submit_policy import BrowserVisibility
     from gflow_cli.api.video import GenerateVideoRequest
@@ -132,6 +129,7 @@ __all__ = [
     "spends_credits",
     "spends_credits_decision",
     "deprecated",
+    "is_direct_transport",
     "replaced_by",
     "tool_option",
     "upscale_out_dir_option",
@@ -754,6 +752,8 @@ def _resolve_tool_options(name: str, options: dict[str, str]) -> ToolSpec:
             f"valid options: {sorted(spec.options_schema)!r}"
         )
     if "panels" in options:
+        from gflow_cli.tools.runtime import parse_panels_option
+
         try:
             parse_panels_option(options["panels"])
         except ValueError as exc:
@@ -875,8 +875,11 @@ def apply_tool_option(
     current = text
     changed = False
     applied: AppliedTool | None = None
+    apply_fn = globals().get("apply_tool")
+    if apply_fn is None:
+        from gflow_cli.tools.runtime import apply_tool as apply_fn
     for spec, options in resolved:
-        result = apply_tool(spec, current, options, category=category)
+        result = apply_fn(spec, current, options, category=category)
         if result.was_expanded:
             changed = True
             current = result.expanded
@@ -1011,6 +1014,35 @@ def resolve_max_credits(cli_value: int | None, configured: int | None) -> int | 
 # direct transport applies at run time, so a UI-bound request never runs on a headless page.
 
 
+def _direct_route() -> Any:
+    cached = globals().get("direct_route")
+    if cached is not None:
+        return cached
+    from gflow_cli.api.transports.direct_http import _route as mod
+
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "auth_mod":
+        from gflow_cli import auth as mod
+
+        globals()["auth_mod"] = mod
+        return mod
+    if name == "direct_route":
+        from gflow_cli.api.transports.direct_http import _route as mod
+
+        globals()["direct_route"] = mod
+        return mod
+    if name == "apply_tool":
+        from gflow_cli.tools.runtime import apply_tool as fn
+
+        globals()["apply_tool"] = fn
+        return fn
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
+
+
 def _direct_transport(transport: str | None) -> bool:
     """Only ``direct_http`` has a direct route; the kill switch (``ui_automation``) has none."""
     from gflow_cli.api.transports import resolve_transport_name  # noqa: PLC0415
@@ -1018,9 +1050,18 @@ def _direct_transport(transport: str | None) -> bool:
     return resolve_transport_name(transport) == "direct_http"
 
 
+is_direct_transport = _direct_transport
+
+
 def image_route(request: GenerateImageRequest, *, transport: str | None = None) -> Route:
     """The route the direct transport takes for ``request``; agentic UI mode is the UI."""
-    return direct_route.image_route(request) if _direct_transport(transport) else Route.UI
+    from gflow_cli.api import generation_route
+
+    return (
+        _direct_route().image_route(request)
+        if _direct_transport(transport)
+        else generation_route.Route.UI
+    )
 
 
 def image_visibility(
@@ -1033,7 +1074,7 @@ def image_visibility(
     """The launch visibility of an image request: the measured ``image i2i --ref`` surface
     when local files are its only reason for the UI (``direct_route.local_file_refs_only``)
     in an existing project, otherwise :func:`client_visibility`."""
-    if project_id is not None and direct_route.local_file_refs_only(request):
+    if project_id is not None and _direct_route().local_file_refs_only(request):
         return ui_surface_visibility(settings, "image i2i --ref", transport=transport)
     return client_visibility(settings, (image_route(request, transport=transport),))
 
@@ -1045,21 +1086,31 @@ def video_route(request: GenerateVideoRequest, *, transport: str | None = None) 
     ``--no-max-credits`` into it), so a capped video routes to the UI, where the quote is
     read, and an explicitly uncapped one routes on its shape.
     """
-    return direct_route.video_route(request) if _direct_transport(transport) else Route.UI
+    from gflow_cli.api import generation_route
+
+    return (
+        _direct_route().video_route(request)
+        if _direct_transport(transport)
+        else generation_route.Route.UI
+    )
 
 
 def upscale_route(scale: str, catalog_row: object | None, *, transport: str | None = None) -> Route:
     """The route a video upscale takes, from the local catalog row alone."""
+    from gflow_cli.api import generation_route
+
     if not _direct_transport(transport):
-        return Route.UI
-    return direct_route.upscale_route(scale, catalog_row)
+        return generation_route.Route.UI
+    return _direct_route().upscale_route(scale, catalog_row)
 
 
 def image_upscale_route(scale: str, *, transport: str | None = None) -> Route:
     """The route an image upscale takes (``SPrCad`` over direct HTTP, #1592)."""
+    from gflow_cli.api import generation_route
+
     if not _direct_transport(transport):
-        return Route.UI
-    return direct_route.image_upscale_route(scale.strip().lower())
+        return generation_route.Route.UI
+    return _direct_route().image_upscale_route(scale.strip().lower())
 
 
 def upscale_visibility(
@@ -1080,32 +1131,35 @@ def upscale_visibility(
     :data:`HEADLESS_UI_SURFACES`, except with an explicit labs.google host: only
     flow.google.com was measured.
     """
+    from gflow_cli.api import generation_route
+
     scale = scale.strip().lower()
     if kind == "video" and route is None:
-        from gflow_cli.api._flow_media_edit import upscale_catalog_row  # noqa: PLC0415
+        from gflow_cli.api._flow_media_edit import upscale_catalog_row
 
         row = upscale_catalog_row(settings, profile_dir, media_id)
         route = upscale_route(scale, row, transport=transport)
     elif route is None:
         route = image_upscale_route(scale, transport=transport)
-    if route is Route.DIRECT or settings.flow_host == "labs.google":
-        return client_visibility(settings, (route or Route.UI,))
+    if route is generation_route.Route.DIRECT or settings.flow_host == "labs.google":
+        return client_visibility(settings, (route or generation_route.Route.UI,))
     return ui_surface_visibility(settings, f"{kind} upscale {scale}", transport=transport)
 
 
 def client_visibility(
-    settings: Settings, routes: Iterable[Route] = (Route.UI,)
+    settings: Settings, routes: Iterable[Route] | None = None
 ) -> BrowserVisibility:
     """The launch visibility for a client that runs ``routes``.
 
     UI-only commands pass nothing and launch headed under ``auto``; a run with any UI item
     launches headed for the whole run; an explicit setting wins.
     """
-    return plan_visibility(settings.browser_visibility, routes)
+    from gflow_cli.api import generation_route
+
+    effective = (generation_route.Route.UI,) if routes is None else routes
+    return generation_route.plan_visibility(settings.browser_visibility, effective)
 
 
-# Flow UI surfaces measured in a headless browser (#1554). ``auto`` launches these headless;
-# every other UI surface stays headed until it is measured.
 HEADLESS_UI_SURFACES: Final = frozenset(
     {
         "video t2v capped",
@@ -1116,8 +1170,6 @@ HEADLESS_UI_SURFACES: Final = frozenset(
         "image i2i --ref",
         "video upscale 720p",
         "video upscale 270p",
-        # 4K needs an Ultra account, which was not available to measure: it follows the
-        # measured video download-menu path by an explicit decision (#1554).
         "video upscale 4k",
     }
 )
@@ -1133,8 +1185,12 @@ def ui_surface_visibility(
     launches headed. An explicit setting wins. The evidence for each surface is in
     ``docs/BROWSER_MODES.md``.
     """
+    from gflow_cli.api import generation_route
+
     measured = surface in HEADLESS_UI_SURFACES and _direct_transport(transport)
-    return plan_visibility(settings.browser_visibility, () if measured else (Route.UI,))
+    return generation_route.plan_visibility(
+        settings.browser_visibility, () if measured else (generation_route.Route.UI,)
+    )
 
 
 async def video_client_visibility(
@@ -1154,18 +1210,16 @@ async def video_client_visibility(
     only reason for the UI, an r2v from one local image) launches headless (#1554); without
     ``routes``, the request's own route is planned.
     """
-    if routes is None:  # one clip, planned on its own request
+    from gflow_cli.api import generation_route
+
+    if routes is None:
         assert request is not None
         routes = (video_route(request, transport=transport),)
-    # shortcut: a bare t2v's selection is unread before launch, so a [Lower Priority] selection
-    # is refused too; revisit on #1639
-    if Route.DIRECT in routes:
-        from gflow_cli.api.transports.direct_http._transport import (  # noqa: PLC0415
-            refuse_empty_balance,
-        )
+    if generation_route.Route.DIRECT in routes:
+        from gflow_cli.api.transports.direct_http._transport import refuse_empty_balance
 
         await refuse_empty_balance(profile_dir)
-    surface = direct_route.headless_video_surface(request) if request is not None else None
+    surface = _direct_route().headless_video_surface(request) if request is not None else None
     if surface is not None:
         return ui_surface_visibility(settings, surface, transport=transport)
     return client_visibility(settings, routes)
@@ -1529,7 +1583,12 @@ def _make_provider_dir(profile_name: str) -> Path:
     responsibility. If the dir is missing the user is prompted to run
     ``gflow auth login`` and the process exits with code 2.
     """
-    pdir = auth_mod.profile_dir(profile_name)
+    auth_cached = globals().get("auth_mod") or sys.modules.get("gflow_cli.auth")
+    pdir = (
+        auth_cached.profile_dir(profile_name)
+        if auth_cached is not None
+        else paths.profile_dir(profile_name)
+    )
     if not pdir.exists():
         _preflight_exit(
             f"[red]No session for profile '{profile_name}'.[/red] "

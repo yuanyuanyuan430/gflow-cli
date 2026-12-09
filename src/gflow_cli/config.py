@@ -23,7 +23,6 @@ from __future__ import annotations
 import math
 import os
 import re
-import sys
 import warnings
 from collections.abc import Mapping
 from enum import StrEnum
@@ -764,17 +763,14 @@ class Settings(BaseSettings):
         ),
     )
     wire_reads: bool = Field(
-        default_factory=lambda: sys.platform != "darwin",
+        default=True,
         description=(
-            "Read the credit balance (nzlxg), execute media trash/restore mutations (pGCYOe) "
-            "and run video upscale's token-free reads (as29s, QZasKb, jwpduf, Zzl0ze) "
-            "directly from flow.google.com with the profile's saved cookies, without starting "
-            "Chrome; a failure falls back to the browser execution, except Flow throttling "
-            "(HTTP 429/503) or RPC refusal, which is reported as an error; video upscale's "
-            "reads fall back on any failure, a throttle included. Skipped while "
-            "any proxy is configured (GFLOW_CLI_BROWSER_PROXY, the environment, the OS). "
-            "Default on, except on macOS (reading the cookies there can raise a Keychain "
-            "prompt). Set GFLOW_CLI_WIRE_READS=0 to always use the browser."
+            "Read the credit balance (nzlxg), model catalog (HTrJv), project listing (UpteDb), "
+            "media trash/restore mutations (pGCYOe), and token-free upscale reads directly from "
+            "flow.google.com with the profile's saved cookies, without starting Chrome. Routes "
+            "through the effective HTTP/HTTPS proxy when configured, and falls back to the "
+            "browser on unsupported proxies or unreadable sessions. Set GFLOW_CLI_WIRE_READS=0 "
+            "to always use the browser."
         ),
     )
     wire_writes: bool = Field(

@@ -23,7 +23,6 @@ from typing import TYPE_CHECKING
 import structlog
 
 from gflow_cli import profile_store, winsec
-from gflow_cli.api import flow_wire
 from gflow_cli.api.model_catalog import (
     SNAPSHOT_TTL,
     CatalogResolution,
@@ -31,9 +30,9 @@ from gflow_cli.api.model_catalog import (
     CatalogSource,
     parse_htrjv_families,
 )
-from gflow_cli.auth.cookies import require_in_home
 from gflow_cli.config import Settings, get_settings
 from gflow_cli.errors import NetworkError, RateLimitError, SecurityError
+from gflow_cli.paths import require_in_home
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -193,14 +192,33 @@ def _commit_live_payload(
     )
 
 
+async def _fetch_model_catalog_payload(profile_dir: Path, settings: Settings) -> object:
+    from gflow_cli.api import flow_wire
+    from gflow_cli.daemon.client import DaemonClient, is_daemon_enabled
+    from gflow_cli.daemon.protocol import DaemonUnavailable
+
+    if is_daemon_enabled():
+        if not flow_wire.proxy_supported(settings):
+            raise flow_wire.WireReadUnavailable(flow_wire.WireFallbackReason.PROXY_CONFIGURED)
+        try:
+            return await DaemonClient(home=settings.home).read_model_catalog(
+                profile_dir, settings=settings
+            )
+        except DaemonUnavailable:
+            pass
+    return await flow_wire.read_model_catalog(profile_dir, settings=settings)
+
+
 async def _read_live(
     profile_dir: Path,
     *,
     settings: Settings,
     observed: datetime,
 ) -> CatalogResolution | None:
+    from gflow_cli.api import flow_wire
+
     try:
-        payload = await flow_wire.read_model_catalog(profile_dir, settings=settings)
+        payload = await _fetch_model_catalog_payload(profile_dir, settings)
     except flow_wire.WireReadUnavailable as exc:
         log.debug("model_catalog.wire_fallback", reason=exc.reason.value)
         return None
@@ -209,7 +227,7 @@ async def _read_live(
         return None
     except SecurityError:
         raise
-    except Exception as exc:  # noqa: BLE001 - catalog inspection degrades cleanly to snapshot/static
+    except Exception as exc:
         log.warning("model_catalog.wire_unexpected", error_type=type(exc).__name__)
         return None
     return _commit_live_payload(profile_dir, payload, observed)

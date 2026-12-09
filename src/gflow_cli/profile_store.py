@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Final, cast
 
-from gflow_cli.auth import default_profile_root, profile_dir, status
+from gflow_cli.paths import default_profile_root, profile_dir, status
 
 if TYPE_CHECKING:
     from pathlib import Path

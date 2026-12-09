@@ -106,7 +106,7 @@ from gflow_cli.errors import (
     WafRejectionError as WafRejectionError,  # read here by scripts/dev/spike_patchright.py
 )
 from gflow_cli.profile_lease import ProfileLease
-from gflow_cli.profile_store import refuse_if_account_mismatch
+from gflow_cli.profile_store import read_observed_host, refuse_if_account_mismatch
 from gflow_cli.winsec import ensure_profile_hardened
 
 
@@ -146,7 +146,8 @@ def _is_profile_access_denied(exc: BaseException) -> bool:
 
 # Silence "imported but unused" — FlowApiError is re-exported from this module
 # via ``gflow_cli.api.__init__`` for back-compat with Phase 3 call sites.
-__all__ = ["FlowApiClient", "FlowApiError", "RelaunchFailed"]
+__all__ = ["FlowApiClient", "FlowApiError", "RelaunchFailed", "default_project_title"]
+default_project_title = _default_project_title
 
 logger = structlog.get_logger(__name__)
 # issue #222: the NextAuth Flow session cookie + the URL used to seed it.
@@ -355,20 +356,18 @@ class FlowApiClient(CharacterSurface, AccountBootstrap):
         ensure_profile_engine_compatible(self.profile_dir, channel)
 
     async def _preread_flow_session_cookies(self) -> None:
-        """#222: read the profile's Flow cookies BEFORE the headed generation
-        context launches, so _ensure_context_session_cookie can seed them if the
-        headed context fails to decrypt the on-disk store (macOS Keychain vs
-        basic-store mismatch).
-
-        Why pre-launch: ``get_chrome_cookie_snapshot``'s fallback opens a
-        *headless* ``--password-store=basic`` Chrome context on the same profile —
-        the one read path that decrypts on macOS — and a second persistent context
-        cannot be opened once the headed context holds the profile's singleton
-        lock.
-
-        Best-effort: any failure leaves the pre-read empty and the launch proceeds
-        unchanged. Cheap where browser_cookie3 succeeds (no browser is launched).
-        """
+        if self.settings.flow_host == "flow.google.com":
+            self._preread_flow_cookies = {}
+            return
+        observed = read_observed_host(self.profile_dir)
+        if (
+            observed is not None
+            and observed.host == "flow.google.com"
+            and self.settings.flow_host != "labs.google"
+        ):
+            self._preread_flow_cookies = {}
+            logger.info("client.preread_flow_cookies_skipped", reason="observed_flow_host")
+            return
         try:
             from gflow_cli.auth.cookies import get_chrome_cookie_snapshot
 
@@ -379,7 +378,7 @@ class FlowApiClient(CharacterSurface, AccountBootstrap):
                 preread_count=len(self._preread_flow_cookies),
                 preread_session=_FLOW_SESSION_COOKIE in self._preread_flow_cookies,
             )
-        except Exception as exc:  # noqa: BLE001 — best-effort; must never break launch
+        except Exception as exc:
             logger.warning("client.preread_flow_cookies_failed", error=type(exc).__name__)
             self._preread_flow_cookies = {}
 

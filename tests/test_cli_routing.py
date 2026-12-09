@@ -125,6 +125,11 @@ def test_proxy_routes_ui(monkeypatch: pytest.MonkeyPatch) -> None:
     from gflow_cli.api import flow_wire
 
     monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "http://proxy:8080"})
+    assert video_route(measured_t2v()) is Route.DIRECT
+    assert image_route(measured_t2i()) is Route.DIRECT
+
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "socks5://proxy:1080"})
     assert video_route(measured_t2v()) is Route.UI
     assert image_route(measured_t2i()) is Route.UI
 

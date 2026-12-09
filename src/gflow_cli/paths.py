@@ -19,10 +19,13 @@ These are the defaults — overridable per-process via env vars
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
-from collections.abc import Callable
+import sys
+import tempfile
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import date
 from pathlib import Path
@@ -97,6 +100,94 @@ def locks_dir(home: Path) -> Path:
     diagnostic-only metadata. Never deleted while (or after) held.
     """
     return home / "locks"
+
+
+def run_dir(home: Path) -> Path:
+    return home / "run"
+
+
+def daemon_lock_path(home: Path) -> Path:
+    return run_dir(home) / "flowd.lock"
+
+
+def daemon_pid_path(home: Path) -> Path:
+    return run_dir(home) / "flowd.pid"
+
+
+def daemon_socket_path(home: Path) -> Path:
+    candidate = run_dir(home) / "flowd.sock"
+    if len(str(candidate).encode("utf-8")) < 100:
+        return candidate
+    digest = hashlib.sha256(str(home.resolve()).encode("utf-8", "surrogateescape")).hexdigest()[:16]
+    uid = getattr(os, "getuid", lambda: 0)()
+    return Path(tempfile.gettempdir()) / f"gflowd-{uid}" / f"{digest}.sock"
+
+
+def _env_home_value(mapping: Mapping[str, str | None]) -> Path | None:
+    found = False
+    raw = ""
+    for key, value in mapping.items():
+        if key.lower() == "gflow_cli_home" and value is not None:
+            found = True
+            raw = value
+    if not found:
+        return None
+    return Path(raw) if raw.strip() else default_home()
+
+
+def resolve_home() -> Path:
+    config_mod = sys.modules.get("gflow_cli.config")
+    if config_mod is not None:
+        return cast("Path", config_mod.get_settings().home)
+    from_env = _env_home_value(os.environ)
+    if from_env is not None:
+        return from_env
+    cwd_env = Path(".env")
+    if cwd_env.is_file():
+        from dotenv import dotenv_values
+
+        try:
+            from_cwd = _env_home_value(dotenv_values(cwd_env, encoding="utf-8"))
+        except OSError:
+            from_cwd = None
+        if from_cwd is not None:
+            return from_cwd
+    return default_home()
+
+
+def default_profile_root() -> Path:
+    return resolve_home()
+
+
+def profile_dir(name: str = "default") -> Path:
+    return profile_subdir(default_profile_root(), name)
+
+
+def profile_status(name: str = "default") -> dict[str, object]:
+    pdir = profile_dir(name)
+    cookies_file: Path | None
+    try:
+        cookies_file = get_cookies_path(pdir)
+    except FileNotFoundError:
+        cookies_file = None
+    return {
+        "profile": str(pdir),
+        "exists": pdir.exists(),
+        "cookies_present": cookies_file is not None,
+        "cookies_path": str(cookies_file) if cookies_file else None,
+    }
+
+
+status = profile_status
+
+
+def require_in_home(pdir: Path) -> None:
+    from gflow_cli.errors import SecurityError
+
+    home = default_profile_root().resolve()
+    if not pdir.resolve().is_relative_to(home):
+        msg = f"Profile directory {pdir} is outside of GFLOW_CLI_HOME ({home})."
+        raise SecurityError(msg)
 
 
 def validate_job_id(job_id: str) -> str:

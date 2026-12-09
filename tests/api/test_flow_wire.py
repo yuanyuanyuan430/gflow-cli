@@ -699,14 +699,14 @@ async def test_both_requests_carry_chrome_fetch_metadata(profile: Path, flow: _F
 async def test_an_environment_proxy_skips_the_wire(
     profile: Path, flow: _Flow, monkeypatch: pytest.MonkeyPatch, var: str
 ) -> None:
-    """CodeRabbit 4526220434: the browser ignores these, httpx would honour them. The real
-    `getproxies` (environment, and on Windows the system proxy) decides."""
+    """An unsupported SOCKS proxy from the environment without socksio skips the wire."""
     import urllib.request
 
     for name in [k for k in os.environ if k.lower().endswith("_proxy")]:
         monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv(var, "http://127.0.0.1:3128")
+    monkeypatch.setenv(var, "socks5://127.0.0.1:1080")
     monkeypatch.setattr(flow_wire, "getproxies", urllib.request.getproxies)
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
     reads: list[Path] = []
     monkeypatch.setattr(flow_wire, "read_cookies_for", lambda p: reads.append(p) or [])
 
@@ -735,12 +735,13 @@ async def test_the_client_ignores_the_environment(
 async def test_a_configured_browser_proxy_skips_the_wire(
     profile: Path, flow: _Flow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Session cookies must never leave from a different IP than the browser's."""
+    """An unsupported SOCKS browser proxy without socksio falls back before reading cookies."""
     from gflow_cli.config import reset_settings
 
     reads: list[Path] = []
     monkeypatch.setattr(flow_wire, "read_cookies_for", lambda p: reads.append(p) or [])
-    monkeypatch.setenv("GFLOW_CLI_BROWSER_PROXY", "http://127.0.0.1:3128")
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    monkeypatch.setenv("GFLOW_CLI_BROWSER_PROXY", "socks5://127.0.0.1:1080")
     reset_settings()
 
     with pytest.raises(WireReadUnavailable) as exc:
@@ -836,8 +837,9 @@ async def test_health_honours_the_settings_it_is_given(
 
     reads: list[Path] = []
     monkeypatch.setattr(flow_wire, "read_cookies_for", lambda p: reads.append(p) or [])
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
     off = get_settings().model_copy(update={"wire_reads": False})
-    proxied = get_settings().model_copy(update={"browser_proxy": "http://127.0.0.1:3128"})
+    proxied = get_settings().model_copy(update={"browser_proxy": "socks5://127.0.0.1:1080"})
 
     assert (await flow_wire.health(profile, off))["status"] == "disabled"
     assert (await flow_wire.health(profile, proxied))["status"] == "proxy_configured"
@@ -847,10 +849,11 @@ async def test_health_honours_the_settings_it_is_given(
 async def test_health_reports_a_system_or_env_proxy_like_the_read_path(
     profile: Path, flow: _Flow, wire_on: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """#1236 skips the read for ANY configured proxy; health must say so, sending nothing."""
+    """An unsupported SOCKS proxy from env/OS reports proxy_configured without sending."""
     reads: list[Path] = []
     monkeypatch.setattr(flow_wire, "read_cookies_for", lambda p: reads.append(p) or [])
-    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "http://127.0.0.1:3128"})
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "socks5://127.0.0.1:1080"})
 
     assert await flow_wire.health(profile) == {"status": "proxy_configured", "build": None}
     assert reads == [] and flow.gets == []
@@ -933,9 +936,9 @@ async def test_health_turns_a_wire_bug_into_unexpected(
     ("env", "platform", "status"),
     [
         ({"GFLOW_CLI_WIRE_READS": "0"}, "win32", "disabled"),
-        ({}, "darwin", "disabled"),
+        ({"GFLOW_CLI_WIRE_READS": "0"}, "darwin", "disabled"),
         (
-            {"GFLOW_CLI_WIRE_READS": "1", "GFLOW_CLI_BROWSER_PROXY": "http://127.0.0.1:3128"},
+            {"GFLOW_CLI_WIRE_READS": "1", "GFLOW_CLI_BROWSER_PROXY": "socks5://127.0.0.1:1080"},
             "win32",
             "proxy_configured",
         ),
@@ -955,6 +958,7 @@ async def test_health_sends_nothing_when_the_wire_must_not_run(
 
     reads: list[Path] = []
     monkeypatch.setattr(flow_wire, "read_cookies_for", lambda p: reads.append(p) or [])
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
     monkeypatch.delenv("GFLOW_CLI_WIRE_READS", raising=False)
     for name, value in env.items():
         monkeypatch.setenv(name, value)
@@ -1161,7 +1165,8 @@ async def test_health_preserves_signed_out_mark_when_flow_never_answers(
 
             m.setattr(flow, "shell", down)
         elif failure_mode == "proxy_configured":
-            m.setattr(flow_wire, "getproxies", lambda: {"https": "http://127.0.0.1:3128"})
+            m.setattr(flow_wire, "_has_socksio", lambda: False)
+            m.setattr(flow_wire, "getproxies", lambda: {"https": "socks5://127.0.0.1:1080"})
         elif failure_mode == "throttled":
             flow_wire._throttled[profile] = (flow_wire._clock() + 30.0, 429)  # pyright: ignore[reportPrivateUsage]
         elif failure_mode == "unexpected":
@@ -1232,7 +1237,8 @@ async def test_health_calls_session_recovered_before_probing(
     assert (await flow_wire.health(profile, off))["status"] == "disabled"
     assert calls == []
 
-    proxied = get_settings().model_copy(update={"browser_proxy": "http://127.0.0.1:3128"})
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    proxied = get_settings().model_copy(update={"browser_proxy": "socks5://127.0.0.1:1080"})
     assert (await flow_wire.health(profile, proxied))["status"] == "proxy_configured"
     assert calls == []
 
@@ -1252,11 +1258,13 @@ async def test_no_proxy_env_does_not_hide_native_os_proxy(
     monkeypatch.setenv("NO_PROXY", "localhost")
     monkeypatch.setattr(flow_wire, "getproxies", urllib.request.getproxies)
     monkeypatch.setattr(flow_wire, "_native_os_proxies", _REAL_NATIVE_OS_PROXIES)
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
     monkeypatch.setattr(sys, "platform", "win32")
 
-    os_proxies: dict[str, str] = {"https": "http://127.0.0.1:8888"}
+    os_proxies: dict[str, str] = {"https": "socks5://127.0.0.1:8888"}
     monkeypatch.setattr(urllib.request, "getproxies_registry", lambda: os_proxies, raising=False)
 
+    assert flow_wire.resolve_effective_proxy() == "socks5://127.0.0.1:8888"
     assert await flow_wire.health(profile) == {"status": "proxy_configured", "build": None}
     with pytest.raises(WireReadUnavailable) as exc:
         await flow_wire.read_credits(profile)
@@ -1434,7 +1442,8 @@ async def test_health_preserves_signed_out_across_all_pre_response_reasons(
     elif failure_kind == "no_chrome_version":
         monkeypatch.setattr(flow_wire, "profile_last_version", lambda _p: None)
     elif failure_kind == "proxy_configured":
-        settings = settings.model_copy(update={"browser_proxy": "http://127.0.0.1:3128"})
+        monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+        settings = settings.model_copy(update={"browser_proxy": "socks5://127.0.0.1:1080"})
     elif failure_kind == "network":
 
         async def _boom(_c: httpx.AsyncClient, _r: httpx.Request) -> httpx.Response:

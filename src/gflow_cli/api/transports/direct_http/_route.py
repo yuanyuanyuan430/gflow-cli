@@ -33,7 +33,7 @@ def environment_reason() -> str | None:
     """Why no request may go direct in this environment, or ``None`` when one may."""
     if get_settings().flow_host == "labs.google":
         return "flow_host_labs"
-    if flow_wire.proxy_configured():
+    if not flow_wire.proxy_supported():
         return "proxy_configured"
     return None
 
@@ -49,7 +49,9 @@ def image_route(request: GenerateImageRequest) -> Route:
     if not image_shape_direct(request):
         return Route.UI
     return choose_image_route(
-        request, flow_host=get_settings().flow_host, proxy_configured=flow_wire.proxy_configured()
+        request,
+        flow_host=get_settings().flow_host,
+        proxy_configured=not flow_wire.proxy_supported(),
     )
 
 
@@ -124,7 +126,7 @@ def video_route(request: GenerateVideoRequest) -> Route:
     return choose_video_route(
         request,
         flow_host=get_settings().flow_host,
-        proxy_configured=flow_wire.proxy_configured(),
+        proxy_configured=not flow_wire.proxy_supported(),
         effective_max_credits=request.max_credits,
     )
 
@@ -172,7 +174,7 @@ def upscale_route(scale: str, catalog_row: object | None) -> Route:
         scale,
         catalog_row,
         flow_host=settings.flow_host,
-        proxy_configured=flow_wire.proxy_configured(),
+        proxy_configured=not flow_wire.proxy_supported(),
         credit_capped=settings.max_credits is not None,
     )
 
@@ -181,5 +183,5 @@ def image_upscale_route(scale: str) -> Route:
     """The route an image upscale takes, from the settings alone (no catalog read)."""
     settings = get_settings()
     return choose_image_upscale_route(
-        scale, flow_host=settings.flow_host, proxy_configured=flow_wire.proxy_configured()
+        scale, flow_host=settings.flow_host, proxy_configured=not flow_wire.proxy_supported()
     )

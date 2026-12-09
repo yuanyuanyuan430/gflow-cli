@@ -216,12 +216,11 @@ async def test_the_kill_switch_reads_no_cookie_and_sends_nothing(
 
 
 @pytest.mark.parametrize(
-    ("platform", "default"), [("darwin", False), ("win32", True), ("linux", True)]
+    ("platform", "default"), [("darwin", True), ("win32", True), ("linux", True)]
 )
-def test_the_wire_defaults_off_on_macos_only(
+def test_the_wire_defaults_on_across_platforms(
     monkeypatch: pytest.MonkeyPatch, platform: str, default: bool
 ) -> None:
-    """Row 18: browser_cookie3 asks the Keychain on macOS, possibly on every read."""
     monkeypatch.delenv("GFLOW_CLI_WIRE_READS", raising=False)
     monkeypatch.setattr(sys, "platform", platform)
     reset_settings()

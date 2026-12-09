@@ -286,7 +286,8 @@ async def test_a_connect_error_is_pre_send(profile: Path, flow: _Flow) -> None:
 async def test_a_configured_proxy_stops_before_any_request(
     profile: Path, flow: _Flow, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "http://127.0.0.1:9"})
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "socks5://127.0.0.1:9"})
     with pytest.raises(WireReadUnavailable) as exc:
         await flow_wire.direct_create_project(profile, "My film")
     assert exc.value.reason is WireFallbackReason.PROXY_CONFIGURED

@@ -3,16 +3,16 @@
 from __future__ import annotations
 
 from dataclasses import asdict, fields
-from typing import Any
+from typing import TYPE_CHECKING, Any, cast
 
 import structlog
 
 from gflow_cli import profile_store
 from gflow_cli.api import flow_wire
-from gflow_cli.api.client import FlowApiClient
 from gflow_cli.api.dto import CreditsInfo
-from gflow_cli.auth.renew import renew_profile
 from gflow_cli.config import Settings, get_settings
+from gflow_cli.daemon.client import DaemonClient, is_daemon_enabled
+from gflow_cli.daemon.protocol import DaemonUnavailable
 from gflow_cli.errors import (
     AuthExpiredError,
     GFlowError,
@@ -23,7 +23,46 @@ from gflow_cli.errors import (
     SecurityError,
 )
 
+if TYPE_CHECKING:
+    from collections.abc import Callable, Coroutine
+
+    from gflow_cli.api.client import FlowApiClient as FlowApiClientType
+    from gflow_cli.auth.renew import RenewResult
+
 log = structlog.get_logger(__name__)
+
+
+def _flow_api_client() -> type[FlowApiClientType]:
+    cached = globals().get("FlowApiClient")
+    if cached is not None:
+        return cast("type[FlowApiClientType]", cached)
+    from gflow_cli.api import client as client_mod
+
+    return client_mod.FlowApiClient
+
+
+def _renew_profile() -> Callable[..., Coroutine[Any, Any, RenewResult]]:
+    cached = globals().get("renew_profile")
+    if cached is not None:
+        return cast("Callable[..., Coroutine[Any, Any, RenewResult]]", cached)
+    from gflow_cli.auth.renew import renew_profile as fn
+
+    return fn
+
+
+def __getattr__(name: str) -> Any:
+    if name == "FlowApiClient":
+        from gflow_cli.api import client as client_mod
+
+        globals()["FlowApiClient"] = client_mod.FlowApiClient
+        return client_mod.FlowApiClient
+    if name == "renew_profile":
+        from gflow_cli.auth.renew import renew_profile as fn
+
+        globals()["renew_profile"] = fn
+        return fn
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 def _profile_meta(name: str) -> profile_store.ProfileMeta:
@@ -50,18 +89,30 @@ def _success(meta: profile_store.ProfileMeta, info: CreditsInfo) -> dict[str, An
     }
 
 
+async def _read_wire_direct_or_daemon(
+    meta: profile_store.ProfileMeta, settings: Settings
+) -> CreditsInfo:
+    if is_daemon_enabled():
+        if not flow_wire.proxy_supported(settings):
+            raise flow_wire.WireReadUnavailable(flow_wire.WireFallbackReason.PROXY_CONFIGURED)
+        try:
+            return await DaemonClient(home=settings.home).read_credits(
+                meta.profile_dir, settings=settings
+            )
+        except DaemonUnavailable:
+            pass
+    return await flow_wire.read_credits(meta.profile_dir, settings=settings)
+
+
 async def _read_wire(meta: profile_store.ProfileMeta, settings: Settings) -> CreditsInfo | None:
     """The balance read with no browser (#1229), or None when the page path must answer."""
     try:
-        return await flow_wire.read_credits(meta.profile_dir, settings=settings)
+        return await _read_wire_direct_or_daemon(meta, settings)
     except (SecurityError, RateLimitError, NetworkError):
-        # Refused (a profile outside GFLOW_CLI_HOME), or back-pressure from Flow: the page
-        # would send the same RPCs to a throttled account, so neither goes to the browser.
         raise
     except flow_wire.WireReadUnavailable as exc:
         log.info("credits.wire_fallback", profile=meta.name, reason=exc.reason.value)
-    # A wire bug must never fail a read the page can answer.
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning(
             "credits.wire_fallback",
             profile=meta.name,
@@ -72,14 +123,11 @@ async def _read_wire(meta: profile_store.ProfileMeta, settings: Settings) -> Cre
 
 
 async def _fetch_once(meta: profile_store.ProfileMeta) -> dict[str, Any]:
-    # #795: the balance is flow.google.com's own `nzlxg` reply. The wire asks for it with the
-    # profile's saved cookies BEFORE any FlowApiClient exists, because building one launches
-    # Chrome; only when that fails does the browser load the app and read it (#1229).
     settings = get_settings()
     if settings.wire_reads and (info := await _read_wire(meta, settings)) is not None:
         log.info("credits.read", profile=meta.name, source="wire")
         return _success(meta, info)
-    async with FlowApiClient(profile_dir=meta.profile_dir) as client:
+    async with _flow_api_client()(profile_dir=meta.profile_dir) as client:
         info = await client.get_credits()
     log.info("credits.read", profile=meta.name, source="page")
     return _success(meta, info)
@@ -97,7 +145,7 @@ async def _fetch(meta: profile_store.ProfileMeta, *, refresh: bool = False) -> d
         expired = exc
     log.info("credits.refresh_renewing", profile=meta.name, error_type=type(expired).__name__)
     try:
-        result = await renew_profile(meta.profile_dir, source="credits_refresh")
+        result = await _renew_profile()(meta.profile_dir, source="credits_refresh")
     except (ProfileLockedError, ProfileEngineDowngradeError):
         raise  # typed and actionable on their own: "in use", "newer browser"
     except Exception as exc:  # noqa: BLE001 — a renewal that never ran changes nothing

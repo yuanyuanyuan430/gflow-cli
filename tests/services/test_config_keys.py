@@ -69,6 +69,8 @@ def test_environment_only_set_is_exactly_the_documented_one() -> None:
         "GFLOW_CLI_PROJECT_NAME",
         "GFLOW_CLI_AUTH_BROWSER",
         "GFLOW_CLI_LOG_REQUEST_HEADERS",
+        "GFLOW_CLI_DAEMON",
+        "GFLOW_CLI_DAEMON_IDLE_SECONDS",
     }
 
 
@@ -120,6 +122,8 @@ def test_keys_outside_settings_and_their_flags() -> None:
         "GFLOW_CLI_AUTH_BROWSER",
         "GFLOW_CLI_LOG_REQUEST_HEADERS",
         "GFLOW_CLI_EXPERIMENTAL_TRANSPORTS",
+        "GFLOW_CLI_DAEMON",
+        "GFLOW_CLI_DAEMON_IDLE_SECONDS",
         "GFLOW_CLI_TELEMETRY",
     }
     assert lookup("GFLOW_CLI_EXPERIMENTAL_TRANSPORTS").file_effective is False  # type: ignore[union-attr]

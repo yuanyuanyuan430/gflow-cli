@@ -243,6 +243,7 @@ class ProfileLease:
 
     def __init__(self, profile_dir: Path | str) -> None:
         settings = get_settings()
+        self._home = settings.home
         self._canonical = _canonicalize(profile_dir)
         self.lock_path: Path = locks_dir(settings.home) / _lock_filename(self._canonical)
         self._fd: int | None = None
@@ -386,6 +387,41 @@ class ProfileLease:
 
     # -- kernel lock ---------------------------------------------------------
 
+    def _try_daemon_yield(self, fd: int, evidence: OwnerEvidence | None) -> bool:
+        if sys.platform == "win32" or evidence is None:
+            return False
+        from gflow_cli.daemon.client import read_daemon_pid, request_release_profile_sync
+
+        daemon_pid = read_daemon_pid(self._home)
+        if daemon_pid is None or evidence.pid != daemon_pid:
+            return False
+        if not request_release_profile_sync(self._home, self._canonical, timeout=3.0):
+            return False
+        for _ in range(10):
+            try:
+                _lock_nonblocking(fd)
+                return True
+            except OSError:
+                time.sleep(0.05)
+        return False
+
+    def _lock_or_raise(self, fd: int, *, collect_evidence: bool) -> None:
+        try:
+            _lock_nonblocking(fd)
+        except OSError as exc:
+            owner_evidence = _read_owner_evidence(fd)
+            if self._try_daemon_yield(fd, owner_evidence):
+                return
+            evidence = owner_evidence if collect_evidence else None
+            if collect_evidence:
+                emit_owner_evidence_read(valid=evidence is not None)
+            _raise_locked(
+                f"held by another process ({exc})",
+                self._canonical,
+                cause=exc,
+                evidence=evidence,
+            )
+
     def _acquire_kernel_lock(self, *, collect_evidence: bool = True) -> None:
         self.lock_path.parent.mkdir(parents=True, exist_ok=True)
         if self.lock_path.is_symlink():
@@ -394,29 +430,14 @@ class ProfileLease:
                 remediation_hint="Remove the symlink at the lock path and retry.",
             )
 
-        # O_NOFOLLOW (POSIX only; 0 no-op on Windows) closes the TOCTOU window
-        # between the is_symlink() check above and the open below. O_BINARY
-        # (Windows only; 0 no-op on POSIX) stops the CRT translating bytes.
         flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
         fd = os.open(self.lock_path, flags, 0o600)
         try:
             os.lseek(fd, 0, os.SEEK_SET)
             if os.fstat(fd).st_size == 0:
-                # Windows msvcrt.locking requires the locked region to exist.
                 os.write(fd, b"\0")
                 os.lseek(fd, 0, os.SEEK_SET)
-            try:
-                _lock_nonblocking(fd)
-            except OSError as exc:
-                evidence = _read_owner_evidence(fd) if collect_evidence else None
-                if collect_evidence:
-                    emit_owner_evidence_read(valid=evidence is not None)
-                _raise_locked(
-                    f"held by another process ({exc})",
-                    self._canonical,
-                    cause=exc,
-                    evidence=evidence,
-                )
+            self._lock_or_raise(fd, collect_evidence=collect_evidence)
 
             metadata: OwnerMetadata = {
                 "version": _METADATA_VERSION,
@@ -426,9 +447,6 @@ class ProfileLease:
                 "owner_token": uuid.uuid4().hex,
             }
             payload = json.dumps(metadata).encode("utf-8")
-            # Byte 0 stays a reserved sentinel — the only byte the kernel lock
-            # covers on Windows. Metadata begins at offset 1 so a contender can
-            # read it while we hold the lock (design §6.4, S08).
             os.lseek(fd, 1, os.SEEK_SET)
             os.write(fd, payload)
             os.ftruncate(fd, 1 + len(payload))

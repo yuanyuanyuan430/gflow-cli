@@ -662,7 +662,8 @@ async def test_direct_http_route_not_migrated_falls_back(
 async def test_direct_http_proxy_configured_falls_back(
     transport: DirectHttpTransport, monkeypatch: pytest.MonkeyPatch, mock_mint_and_body: None
 ) -> None:
-    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "http://127.0.0.1:8080"})
+    monkeypatch.setattr(flow_wire, "_has_socksio", lambda: False)
+    monkeypatch.setattr(flow_wire, "getproxies", lambda: {"https": "socks5://127.0.0.1:1080"})
     ui_called = False
 
     async def mock_ui_locked(*args: Any, **kwargs: Any) -> list[GeneratedImage]:
@@ -851,6 +852,7 @@ async def test_direct_http_setup_stores_profile_dir(tmp_path: Path) -> None:
         # Measured live on direct ogiZ0b, 2026-11-27 (#1549).
         (Model.HARBOR_SEAL, "HARBOR_SEAL"),
         (Model.GEM_PIX_2, "GEM_PIX_2"),
+        (Model.PAPER_VOLCANO, "BELUGA_THINKING_MED"),
     ],
 )
 async def test_direct_http_sends_the_migrated_wire_model(
@@ -876,7 +878,7 @@ async def test_direct_http_sends_the_migrated_wire_model(
     assert builder.call_args.kwargs["model"] == wire
 
 
-_MEASURED_MODELS = (Model.NARWHAL, Model.HARBOR_SEAL, Model.GEM_PIX_2)
+_MEASURED_MODELS = (Model.NARWHAL, Model.HARBOR_SEAL, Model.GEM_PIX_2, Model.PAPER_VOLCANO)
 
 
 @pytest.mark.parametrize("model", _MEASURED_MODELS)

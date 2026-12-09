@@ -398,32 +398,23 @@ async def test_a_lang_only_locale_is_not_evidence_that_flow_redirects(tmp_path: 
 
 
 async def test_a_lang_read_before_hydration_must_not_win(tmp_path: Path) -> None:
-    """The defect, measured on a real pt account on the OLD host: `<html lang>`
-    reads `en` until ~1.9 s and `pt` from ~2.3 s, so a single early read returned
-    `en` for EVERY account whose URL could not answer.
-
-    `readyState` cannot rescue this — it reaches "complete" ~1 s before the flip
-    (see `scripts/dev/measure_html_lang_settle.py`), so the fix has to observe the
-    change itself.
-    """
-    write_account_locale(tmp_path, NOT_REDIRECTED)
+    write_account_locale(tmp_path, PROVISIONAL)
     page = _FakePage(lang="en", lang_after_hydration="pt")
 
     client = await _bootstrap(tmp_path, page)
 
-    assert page.lang_waited is True, "the settle-wait must run"
+    assert page.lang_waited is True, "the settle-wait must run before NOT_REDIRECTED is latched"
     assert client._account_locale == "pt", "the post-hydration locale must win"
 
 
 async def test_a_locale_equal_to_the_shell_default_still_resolves(tmp_path: Path) -> None:
-    """An `en` account never changes the attribute, so the wait times out. That is
-    an ANSWER, not a failure: the first read was already right."""
     write_account_locale(tmp_path, NOT_REDIRECTED)
-    page = _FakePage(lang="en")  # no hydration flip
+    page = _FakePage(lang="en")
 
     client = await _bootstrap(tmp_path, page)
 
-    assert page.lang_waited is True
+    assert page.lang_waited is False
+    assert page.lang_probed is True
     assert client._account_locale == "en"
 
 

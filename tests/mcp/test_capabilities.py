@@ -79,6 +79,8 @@ COMMAND_CAPABILITY: dict[str, str | None] = {
     "config path": None,
     "config set": None,
     "config unset": None,
+    "daemon status": None,
+    "daemon stop": None,
     "data errors export": None,
     "data errors prune": None,
     "data list errors": None,

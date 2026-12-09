@@ -152,6 +152,8 @@ _MCP_EXEMPT: dict[str, str] = {
     "mcp run": "the MCP server bootstrap itself",
     "mcp setup": "client-config generator for the MCP server itself",
     "serve": "HTTP/SSE service bootstrap",
+    "daemon status": "local flowd warm session daemon lifecycle is operator-only",
+    "daemon stop": "local flowd warm session daemon lifecycle is operator-only",
     "update": (
         "self-update of the running install — the manager would replace the venv "
         "under a live `gflow mcp run` and write its output onto the JSON-RPC stdout "

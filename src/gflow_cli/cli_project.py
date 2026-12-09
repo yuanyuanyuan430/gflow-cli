@@ -3,32 +3,26 @@
 from __future__ import annotations
 
 import uuid
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 import structlog
 from rich.console import Console
 from rich.markup import escape
 
-from gflow_cli import json_output
+from gflow_cli import json_output, paths
 from gflow_cli._cli_helpers import (
-    _direct_transport,  # pyright: ignore[reportPrivateUsage]
     _make_provider_dir,
     _resolve_profile,
     _validate_project_id,
+    is_direct_transport,
     output_format_option,
     print_result_warnings,
     reported_on_failure,
     run_with_handlers,
     spends_credits,
 )
-from gflow_cli.api import flow_wire, routes
-from gflow_cli.api.client import (
-    FlowApiClient,
-    _default_project_title,  # pyright: ignore[reportPrivateUsage]
-)
-from gflow_cli.api.flow_wire import WireReadUnavailable
-from gflow_cli.cli_data import _db_path, _emit_projects_table
+from gflow_cli.api import routes
 from gflow_cli.config import get_settings
 from gflow_cli.data.models import ProjectRecord
 from gflow_cli.data.queries import list_projects
@@ -40,13 +34,52 @@ from gflow_cli.profile_store import account_locale_for
 if TYPE_CHECKING:
     from pathlib import Path
 
+    from gflow_cli.api.client import FlowApiClient as FlowApiClientType
     from gflow_cli.api.dto import ProjectInfo
 
-#: ``route`` in ``project create --json``: no browser started, or Flow's own page/session.
 ROUTE_DIRECT, ROUTE_BROWSER = "direct", "browser"
 
 console = Console()
 logger = structlog.get_logger(__name__)
+
+
+def _db_path() -> Path:
+    if env := paths.env_db_path():
+        return env
+    return get_settings().resolved_db_path()
+
+
+def _flow_api_client() -> type[FlowApiClientType]:
+    cached = globals().get("FlowApiClient")
+    if cached is not None:
+        return cast("type[FlowApiClientType]", cached)
+    from gflow_cli.api import client as client_mod
+
+    return client_mod.FlowApiClient
+
+
+def _flow_wire_mod() -> Any:
+    cached = globals().get("flow_wire")
+    if cached is not None:
+        return cached
+    from gflow_cli.api import flow_wire as mod
+
+    return mod
+
+
+def __getattr__(name: str) -> Any:
+    if name == "FlowApiClient":
+        from gflow_cli.api import client as client_mod
+
+        globals()["FlowApiClient"] = client_mod.FlowApiClient
+        return client_mod.FlowApiClient
+    if name == "flow_wire":
+        from gflow_cli.api import flow_wire as mod
+
+        globals()["flow_wire"] = mod
+        return mod
+    msg = f"module {__name__!r} has no attribute {name!r}"
+    raise AttributeError(msg)
 
 
 @click.group()
@@ -99,6 +132,8 @@ def list_subcommand(profile: str | None, limit: int, output_format: str, as_json
         for r in rows:
             click.echo(r.project_id)
     else:
+        from gflow_cli.cli_data import _emit_projects_table
+
         _emit_projects_table(rows)
 
 
@@ -169,29 +204,42 @@ def show_subcommand(
 
 
 async def _direct_create(provider_dir: Path, title: str | None) -> ProjectInfo | None:
-    """The direct tier (#1798): ``None`` when it is off or Flow created nothing.
+    from gflow_cli.api.flow_wire import WireReadUnavailable
+    from gflow_cli.daemon.client import DaemonClient, is_daemon_enabled
+    from gflow_cli.daemon.protocol import DaemonUnavailable
 
-    Runs before any browser opens, because a running browser locks the cookie store. A
-    reply lost after the send propagates: a browser create then could make a second project.
-    """
     settings = get_settings()
     if (
         not settings.wire_writes
         or settings.flow_host == "labs.google"
-        or not _direct_transport(settings.transport)  # the kill switch pins the UI route
+        or not is_direct_transport(settings.transport)
     ):
         return None
+    if title is None:
+        from gflow_cli.api.client import default_project_title
+
+        resolved_title = default_project_title()
+    else:
+        resolved_title = title
+    wire = _flow_wire_mod()
     try:
-        return await flow_wire.direct_create_project(
-            provider_dir, title or _default_project_title(), settings=settings
-        )
+        if is_daemon_enabled():
+            if not wire.proxy_supported(settings):
+                raise WireReadUnavailable(wire.WireFallbackReason.PROXY_CONFIGURED)
+            try:
+                return await DaemonClient(home=settings.home).direct_create_project(
+                    provider_dir, resolved_title, settings=settings
+                )
+            except DaemonUnavailable:
+                pass
+        return await wire.direct_create_project(provider_dir, resolved_title, settings=settings)
     except WireReadUnavailable as exc:
         logger.info("project.create_wire_fallback", reason=exc.reason.value)
         return None
 
 
 async def _browser_create(provider_dir: Path, title: str | None) -> ProjectInfo:
-    async with FlowApiClient(profile_dir=provider_dir) as client:
+    async with _flow_api_client()(profile_dir=provider_dir) as client:
         return await client.create_project(title=title)
 
 
@@ -275,7 +323,7 @@ async def _run_rename_project(
     new_title: str,
 ) -> ProjectInfo:
     """Rename the project and catalog the title Flow saved, which may not be ``new_title``."""
-    async with FlowApiClient(profile_dir=provider_dir) as client:
+    async with _flow_api_client()(profile_dir=provider_dir) as client:
         renamed = await client.rename_project(project_id, new_title)
         with reported_on_failure(renamed.title_warnings()):  # Flow's rename already happened
             repo = DataRepository(DataStore.open(_db_path()))

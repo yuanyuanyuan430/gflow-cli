@@ -177,6 +177,7 @@ See [AUTHENTICATION § Commands](AUTHENTICATION.md#commands). In short:
 ```bash
 gflow auth                       # list profiles, or start the first login
 gflow auth login --browser chrome
+gflow auth login --browser clean-chrome   # clean Chrome without debug flags (auto-detects login)
 gflow auth status [--profile NAME]
 gflow auth renew [--profile NAME | --all] [--json]
 gflow auth list [--json]
@@ -184,6 +185,8 @@ gflow auth use NAME              # make NAME the default profile
 gflow auth logout [--profile NAME] [--yes]   # delete a saved session (asks first)
 gflow auth accept-upload-terms [--profile NAME]   # the account owner records Flow's video upload terms
 ```
+
+Pass `--browser clean-chrome` to `gflow auth login` when Google blocks automated browser launches: gflow opens system Chrome without Playwright/CDP debugging flags, keeps macOS mock-keychain compatibility, and polls the profile cookie jar every 2 s against Flow until sign-in is verified.
 
 ### `gflow auth accept-upload-terms`
 
@@ -755,7 +758,7 @@ Options:
                             to disable. Widen (e.g. 10-30) if runs hit WAF
                             403s. [default: 0.5-1.5; GFLOW_CLI_JITTER_RANGE
                             overrides the default]
-  --model [nano2|nano21|nano2.1|nano-2.1|nano-pro|nano2-lite|image4|imagen4]
+  --model [nano2|nano21|nano2.1|nano-2.1|nano-pro|nano2-lite|nano3|nano-3|nano-banana-3|nano_banana_3|nanobanana3|paper-volcano|paper_volcano|image4|imagen4]
                             Image model alias.                [default: nano2]
   --aspect [9:16|16:9|1:1|4:3|3:4]
                             Aspect ratio.                     [default: 9:16]
@@ -804,6 +807,7 @@ Options:
 | `nano2` (also `nano21`, `nano2.1`, `nano-2.1`) | Nano Banana 2 (`NARWHAL`) | Default. Fast, balanced quality. On `flow.google.com` Flow now offers Nano Banana 2.1 (wire `BELUGA`) in its place, and `nano2` selects it (#958). The `2.1` spellings select the same tier (#1038); a labs request for that tier carries `NARWHAL` (last seen there as Nano Banana 2). |
 | `nano-pro` | Nano Banana Pro (`GEM_PIX_2`) | Higher quality, slower. |
 | `nano2-lite` | Nano Banana 2 Lite (`HARBOR_SEAL`) | Lightweight Nano Banana 2 variant. Its i2i reference cap is a provisional 3 and its daily quota is unmeasured (#787). |
+| `nano3` (also `nano-3`, `nano-banana-3`, `nano_banana_3`, `nanobanana3`, `paper-volcano`, `paper_volcano`) | Nano Banana 3 (`PAPER_VOLCANO`) | Latest Nano Banana tier on `flow.google.com` (wire `BELUGA_THINKING_MED`, i2i ref cap 3). Measured direct HTTP shapes (`9:16`, count 1 T2I and single cross-project `--ref` I2I) go direct; other combinations route through Flow's UI. |
 | `image4` | Imagen 4 (`IMAGEN_3_5`) | Photoreal-leaning Imagen variant. No longer in Flow's model menu (absent since 2026-08-26), and the flow.google.com composer refuses it before submit. |
 
 **Multi-prompt shortcut.**
@@ -907,7 +911,7 @@ Arguments:
 
 Options:
   --ref PATH_OR_UUID        Reference image. Repeat for multiple. [required]
-  --model [nano2|nano21|nano2.1|nano-2.1|nano-pro|nano2-lite|image4|imagen4]
+  --model [nano2|nano21|nano2.1|nano-2.1|nano-pro|nano2-lite|nano3|nano-3|nano-banana-3|nano_banana_3|nanobanana3|paper-volcano|paper_volcano|image4|imagen4]
                             Image model alias.                [default: nano2]
   --aspect [9:16|16:9|1:1|4:3|3:4]
                             Aspect ratio.                     [default: 9:16]
@@ -3256,6 +3260,13 @@ use. When set:
 The data-layer recorder fires regardless of `--json`, so audit history is
 independent of the output channel.
 
+## `gflow daemon`
+
+Inspect or stop the local `flowd` warm session daemon. On POSIX platforms (macOS/Linux), wire reads (`gflow credits`, `gflow models --refresh`, `gflow project create` with `GFLOW_CLI_WIRE_WRITES=1`) auto-start `flowd` on demand over a private `0600` Unix socket (`$GFLOW_CLI_HOME/run/flowd.sock`) to reuse keep-alive HTTP connections, validated cookie caches, and shell tokens. It exits automatically after 900 s idle, yields profile leases transparently to interactive commands (`gflow auth login`, `gflow auth renew`), and falls back silently to in-process execution on any socket fault or when `GFLOW_CLI_DAEMON=0`.
+
+- **`gflow daemon status [--json]`** — report whether `flowd` is running (PID, uptime, cached profiles, requests served, idle remaining, socket path). Never starts a stopped daemon.
+- **`gflow daemon stop [--json]`** — stop a running `flowd` instance cleanly and release its socket and cached pools.
+
 ## `gflow mcp`
 
 Model Context Protocol server for IDE/agent integration. Full reference: [MCP.md](MCP.md).
@@ -3314,7 +3325,7 @@ catalog has not seen yet is recorded without one, as with `t2i --project`).
 | `prompts` | **yes** | — | 1–50 entries. |
 | `prompts[].text` | **yes** | — | 1–2000 chars. |
 | `prompts[].aspect_ratio` | no | `9:16` | `9:16` / `16:9` / `1:1` / `4:3` / `3:4`. |
-| `prompts[].model` | no | `nano2` | Any image `--model` value: `nano2`, `nano21`, `nano2.1`, `nano-2.1`, `nano-pro`, `nano2-lite`, `image4`, `imagen4`. |
+| `prompts[].model` | no | `nano2` | Any image `--model` value: `nano2`, `nano21`, `nano2.1`, `nano-2.1`, `nano-pro`, `nano2-lite`, `nano3`, `nano-3`, `nano-banana-3`, `nano_banana_3`, `nanobanana3`, `paper-volcano`, `paper_volcano`, `image4`, `imagen4`. |
 | `prompts[].count` | no | `1` | 1–4. |
 | `prompts[].output_filename` | no | `prompt_<index>` | Filename stem; saved as `<stem>_<image-index>.png`. |
 | `prompts[].ref` | no | — | `"batch:N"` (generate from row N's image) or a local image file. See [Referencing an earlier row](#referencing-an-earlier-row) and [Referencing a local file](#referencing-a-local-file). |
